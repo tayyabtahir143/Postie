@@ -80,6 +80,8 @@ struct Tok {
 pub struct GraphClient {
     account: String,
     last_poll: std::sync::Mutex<String>,
+    /// Ids already reported as new, so a message is never announced twice.
+    announced: std::sync::Mutex<std::collections::HashSet<String>>,
     http: Client,
     client_id: String,
     tenant: String,
@@ -218,6 +220,7 @@ impl GraphClient {
         let mut c = GraphClient {
             account,
             last_poll: std::sync::Mutex::new(now_iso()),
+            announced: Default::default(),
             http,
             client_id,
             tenant,
@@ -695,15 +698,28 @@ impl GraphClient {
             enc(&since)
         );
         let Ok(v) = self.call(Method::GET, &path, None).await else { return vec![] };
-        let new: Vec<MessageSummary> = v["value"]
+        let found: Vec<MessageSummary> = v["value"]
             .as_array()
             .map(|a| a.iter().filter(|m| !m["isDraft"].as_bool().unwrap_or(false)).map(summary).collect())
             .unwrap_or_default();
+        // The server keeps times to a fraction of a second but reports whole
+        // seconds, so "later than the last one" can return the last one again.
+        let new = not_yet_announced(&mut self.announced.lock().unwrap_or_else(|e| e.into_inner()), found);
         if let Some(latest) = new.iter().map(|m| m.received.clone()).max() {
             *self.last_poll.lock().unwrap_or_else(|e| e.into_inner()) = latest;
         }
         new
     }
+}
+
+/// Keeps only messages not reported before, and remembers them.
+fn not_yet_announced(seen: &mut std::collections::HashSet<String>, found: Vec<MessageSummary>) -> Vec<MessageSummary> {
+    if seen.len() > 5000 {
+        seen.clear();
+        seen.extend(found.iter().map(|m| m.id.clone()));
+        return vec![];
+    }
+    found.into_iter().filter(|m| seen.insert(m.id.clone())).collect()
 }
 
 pub fn now_iso() -> String {
@@ -713,6 +729,17 @@ pub fn now_iso() -> String {
 #[cfg(test)]
 mod retry_tests {
     use super::*;
+
+    #[test]
+    fn a_message_is_reported_as_new_only_once() {
+        let mut seen = std::collections::HashSet::new();
+        let m = |id: &str| MessageSummary { id: id.into(), ..Default::default() };
+        assert_eq!(not_yet_announced(&mut seen, vec![m("a")]).len(), 1);
+        assert_eq!(not_yet_announced(&mut seen, vec![m("a")]).len(), 0);
+        let both = not_yet_announced(&mut seen, vec![m("b"), m("a")]);
+        assert_eq!(both.len(), 1);
+        assert_eq!(both[0].id, "b");
+    }
 
     #[test]
     fn list_filters_lead_with_the_date() {

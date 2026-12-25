@@ -603,9 +603,16 @@ impl Inner {
     /// New Inbox mail since the last check, after running the local rules.
     fn poll(&self, rules: &[Rule]) -> Res<Vec<MessageSummary>> {
         let known = *lock(&self.last_uid);
+        let catching_up = known.is_none() && rules.iter().any(|r| r.enabled);
         let (newest, mut fresh) = self.with_background(|s| {
             let newest = s.select("INBOX").map_err(err)?.uid_next.unwrap_or(1).saturating_sub(1);
-            let Some(last) = known else { return Ok((newest, vec![])) };
+            // First check: nothing is announced, but recent Inbox mail that
+            // arrived while the app was not watching still gets the rules.
+            let last = match known {
+                Some(last) => last,
+                None if catching_up && newest > 0 => newest.saturating_sub(100),
+                None => return Ok((newest, vec![])),
+            };
             if newest <= last {
                 return Ok((newest, vec![]));
             }
@@ -635,6 +642,9 @@ impl Inner {
                     m.folder_id = dest;
                 }
             }
+        }
+        if known.is_none() {
+            return Ok(vec![]);
         }
         Ok(fresh)
     }

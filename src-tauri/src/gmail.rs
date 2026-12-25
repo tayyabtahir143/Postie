@@ -758,56 +758,8 @@ impl GmailAccount {
         self.call(Method::POST, "/messages/send", &[], Some(body)).await.map(|_| ())
     }
 
-    /// New Inbox mail since the last check, after running the local rules.
-    pub async fn poll(&self, rules: &[Rule]) -> Vec<MessageSummary> {
-        // Ask for the newest Inbox messages and compare with last time. (An
-        // earlier version followed Gmail's change history, which missed mail.)
-        // Everything that came in, wherever a Gmail filter may have filed it.
-        let listed = match self.call(Method::GET, "/messages", &[("q", "-in:sent -in:drafts -in:chats"), ("maxResults", "30"), ("fields", "messages/id")], None).await {
-            Ok(v) => v,
-            Err(e) => {
-                eprintln!("[gmail] new-mail check failed: {e}");
-                return vec![];
-            }
-        };
-        let newest: Vec<String> = listed["messages"].as_array().map(|a| a.iter().map(|m| text(&m["id"])).collect()).unwrap_or_default();
-        let (unknown, since) = {
-            let mut watched = lock(&self.watched);
-            match watched.as_mut() {
-                None => {
-                    // First check: remember what is already there.
-                    eprintln!("[gmail] watching for new mail ({} recent messages noted)", newest.len());
-                    *watched = Some((newest.into_iter().collect(), Utc::now().timestamp_millis()));
-                    return vec![];
-                }
-                Some((seen, since)) => {
-                    let unknown: Vec<String> = newest.iter().filter(|id| !seen.contains(*id)).cloned().collect();
-                    seen.extend(newest);
-                    (unknown, *since)
-                }
-            }
-        };
-        if unknown.is_empty() {
-            return vec![];
-        }
-        // Old mail put back in the Inbox (say, un-archived) is not new mail.
-        let arrived: Vec<Value> = self
-            .details(&unknown)
-            .await
-            .into_iter()
-            .filter(|v| v["internalDate"].as_str().and_then(|d| d.parse::<i64>().ok()).is_some_and(|at| at >= since - 10 * 60 * 1000))
-            .filter(|v| !v["labelIds"].as_array().is_some_and(|l| l.iter().any(|x| x == "DRAFT" || x == "SPAM" || x == "TRASH")))
-            .collect();
-        let ids: Vec<String> = arrived.iter().map(|v| text(&v["id"])).collect();
-        // A message a Gmail filter has already filed is announced in the folder it went to.
-        let mut fresh: Vec<MessageSummary> = arrived
-            .iter()
-            .filter_map(|v| {
-                let labels: Vec<&str> = v["labelIds"].as_array().map(|a| a.iter().filter_map(|l| l.as_str()).collect()).unwrap_or_default();
-                let folder = if labels.contains(&"INBOX") { Some("INBOX") } else { labels.iter().copied().find(|l| l.starts_with("Label_")) };
-                folder.map(|f| summary_from(v, f))
-            })
-            .collect();
+    /// Runs the local rules over Inbox messages; returns how many were moved.
+    async fn file_by_rules(&self, rules: &[Rule], fresh: &mut [MessageSummary]) -> usize {
         let mut moved = 0;
         for m in fresh.iter_mut().filter(|m| m.folder_id == "INBOX") {
             let outcome = rules::evaluate(rules, m);
@@ -843,6 +795,89 @@ impl GmailAccount {
                 }
             }
         }
+        moved
+    }
+
+    /// Mail that reached the Inbox while the app was not watching (closed, or
+    /// just started) still gets the rules applied, without being announced.
+    async fn catch_up(&self, rules: &[Rule]) {
+        if !rules.iter().any(|r| r.enabled) {
+            return;
+        }
+        let listed = match self.call(Method::GET, "/messages", &[("q", "in:inbox newer_than:2d"), ("maxResults", "100"), ("fields", "messages/id")], None).await {
+            Ok(v) => v,
+            Err(e) => {
+                eprintln!("[gmail] could not look for mail the rules missed: {e}");
+                return;
+            }
+        };
+        let ids: Vec<String> = listed["messages"].as_array().map(|a| a.iter().map(|m| text(&m["id"])).collect()).unwrap_or_default();
+        let mut recent: Vec<MessageSummary> = self
+            .details(&ids)
+            .await
+            .iter()
+            .filter(|v| v["labelIds"].as_array().is_some_and(|l| l.iter().any(|x| x == "INBOX")))
+            .map(|v| summary_from(v, "INBOX"))
+            .collect();
+        let moved = self.file_by_rules(rules, &mut recent).await;
+        eprintln!("[gmail] catching up: {} recent Inbox messages checked, {} moved by a rule", recent.len(), moved);
+    }
+
+    /// New Inbox mail since the last check, after running the local rules.
+    pub async fn poll(&self, rules: &[Rule]) -> Vec<MessageSummary> {
+        // Ask for the newest Inbox messages and compare with last time. (An
+        // earlier version followed Gmail's change history, which missed mail.)
+        // Everything that came in, wherever a Gmail filter may have filed it.
+        let listed = match self.call(Method::GET, "/messages", &[("q", "-in:sent -in:drafts -in:chats"), ("maxResults", "30"), ("fields", "messages/id")], None).await {
+            Ok(v) => v,
+            Err(e) => {
+                eprintln!("[gmail] new-mail check failed: {e}");
+                return vec![];
+            }
+        };
+        let newest: Vec<String> = listed["messages"].as_array().map(|a| a.iter().map(|m| text(&m["id"])).collect()).unwrap_or_default();
+        let first = {
+            let mut watched = lock(&self.watched);
+            match watched.as_mut() {
+                None => {
+                    // First check: remember what is already there.
+                    eprintln!("[gmail] watching for new mail ({} recent messages noted)", newest.len());
+                    *watched = Some((newest.into_iter().collect(), Utc::now().timestamp_millis()));
+                    None
+                }
+                Some((seen, since)) => {
+                    let unknown: Vec<String> = newest.iter().filter(|id| !seen.contains(*id)).cloned().collect();
+                    seen.extend(newest);
+                    Some((unknown, *since))
+                }
+            }
+        };
+        let Some((unknown, since)) = first else {
+            self.catch_up(rules).await;
+            return vec![];
+        };
+        if unknown.is_empty() {
+            return vec![];
+        }
+        // Old mail put back in the Inbox (say, un-archived) is not new mail.
+        let arrived: Vec<Value> = self
+            .details(&unknown)
+            .await
+            .into_iter()
+            .filter(|v| v["internalDate"].as_str().and_then(|d| d.parse::<i64>().ok()).is_some_and(|at| at >= since - 10 * 60 * 1000))
+            .filter(|v| !v["labelIds"].as_array().is_some_and(|l| l.iter().any(|x| x == "DRAFT" || x == "SPAM" || x == "TRASH")))
+            .collect();
+        let ids: Vec<String> = arrived.iter().map(|v| text(&v["id"])).collect();
+        // A message a Gmail filter has already filed is announced in the folder it went to.
+        let mut fresh: Vec<MessageSummary> = arrived
+            .iter()
+            .filter_map(|v| {
+                let labels: Vec<&str> = v["labelIds"].as_array().map(|a| a.iter().filter_map(|l| l.as_str()).collect()).unwrap_or_default();
+                let folder = if labels.contains(&"INBOX") { Some("INBOX") } else { labels.iter().copied().find(|l| l.starts_with("Label_")) };
+                folder.map(|f| summary_from(v, f))
+            })
+            .collect();
+        let moved = self.file_by_rules(rules, &mut fresh).await;
         if !ids.is_empty() {
             eprintln!("[gmail] new mail: {} arrived, {} read in full, {} rules, {} moved by a rule", ids.len(), fresh.len(), rules.len(), moved);
         }
