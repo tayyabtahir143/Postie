@@ -1,0 +1,1238 @@
+/* Surfaces. "normal" is warm paper, "light" is crisp white, "dark" is dark.
+   Accent colours come from the Mantine theme (--mantine-primary-color-*). */
+:root {
+  --bg: #f6f3ee;
+  --surface: #fffdfa;
+  --sunken: #ece7df;
+  --line: #ddd6cb;
+  --text: #1f1c18;
+  --muted: #6b645a;
+  --row-pad: 9px;
+  --folder-pad: 6px;
+}
+
+:root[data-surface="light"] {
+  --bg: #f4f5f7;
+  --surface: #ffffff;
+  --sunken: #e9ebef;
+  --line: #dcdfe5;
+  --text: #16181d;
+  --muted: #5f6672;
+}
+
+:root[data-surface="dark"] {
+  --bg: #1a1816;
+  --surface: #23201d;
+  --sunken: #131110;
+  --line: #38332e;
+  --text: #ece7e0;
+  --muted: #a39b90;
+}
+
+:root[data-density="compact"] {
+  --row-pad: 5px;
+  --folder-pad: 3px;
+}
+
+:root[data-density="roomy"] {
+  --row-pad: 14px;
+  --folder-pad: 9px;
+}
+
+/* Make the component library draw on the same surfaces. */
+:root {
+  --mantine-color-body: var(--surface);
+  --mantine-color-text: var(--text);
+  --mantine-color-dimmed: var(--muted);
+  --mantine-color-default: var(--surface);
+  --mantine-color-default-hover: var(--sunken);
+  --mantine-color-default-border: var(--line);
+  --accent: var(--mantine-primary-color-filled);
+  --accent-soft: var(--mantine-primary-color-light);
+  --accent-text: var(--mantine-primary-color-light-color);
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  margin: 0;
+}
+
+body {
+  background: var(--bg);
+  color: var(--text);
+  overflow: hidden;
+  font-size: 14px;
+}
+
+:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.mono {
+  font-family: ui-monospace, monospace;
+  font-size: 0.92em;
+}
+
+.grow {
+  flex: 1;
+}
+
+.center {
+  height: 100%;
+  display: grid;
+  place-items: center;
+  padding: 24px;
+}
+
+.welcome {
+  max-width: 440px;
+  display: grid;
+  gap: 14px;
+  justify-items: center;
+  text-align: center;
+  color: var(--accent-text);
+}
+
+.welcome h1,
+.welcome p {
+  margin: 0;
+}
+
+/* ---- shell ---- */
+
+.app {
+  height: 100%;
+  display: grid;
+  grid-template: 48px 1fr / 72px 1fr;
+  grid-template-areas: "top top" "rail content";
+}
+
+.topbar {
+  grid-area: top;
+  display: grid;
+  grid-template-columns: 1fr minmax(240px, 520px) 1fr;
+  align-items: center;
+  gap: 16px;
+  padding: 0 12px 0 20px;
+  background: var(--sunken);
+  border-bottom: 1px solid var(--line);
+}
+
+.brand {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-weight: 700;
+  font-size: 15px;
+  color: var(--accent-text);
+}
+
+.top-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 4px;
+}
+
+.rail {
+  grid-area: rail;
+  background: var(--sunken);
+  border-right: 1px solid var(--line);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 10px 6px;
+}
+
+.rail button {
+  display: grid;
+  justify-items: center;
+  gap: 3px;
+  padding: 8px 2px;
+  border: none;
+  border-radius: 8px;
+  background: none;
+  color: var(--muted);
+  font: inherit;
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.rail button:hover {
+  color: var(--text);
+}
+
+.rail button.active {
+  background: var(--accent-soft);
+  color: var(--accent-text);
+  font-weight: 600;
+}
+
+.content {
+  grid-area: content;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+}
+
+/* ---- mail layout ---- */
+
+.mail {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: var(--folders-w, 236px) var(--list-w, 380px) minmax(0, 1fr);
+  grid-template-rows: auto 1fr;
+  grid-template-areas: "commands commands commands" "folders list reader";
+}
+
+.mail.pane-bottom {
+  grid-template-columns: var(--folders-w, 236px) minmax(0, 1fr);
+  grid-template-rows: auto minmax(180px, 2fr) 3fr;
+  grid-template-areas: "commands commands" "folders list" "folders reader";
+}
+
+.mail.pane-off {
+  grid-template-columns: var(--folders-w, 236px) minmax(0, 1fr);
+  grid-template-areas: "commands commands" "folders list";
+}
+
+.mail.pane-off .reader,
+.mail.pane-off.reading .list {
+  display: none;
+}
+
+.mail.pane-off.reading {
+  grid-template-areas: "commands commands" "folders reader";
+}
+
+.mail.pane-off.reading .reader {
+  display: flex;
+}
+
+.commands {
+  grid-area: commands;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--line);
+  background: var(--surface);
+  overflow-x: auto;
+  white-space: nowrap;
+}
+
+.commands > * {
+  flex: none;
+}
+
+.commands .grow {
+  flex: 1;
+}
+
+/* ---- folders ---- */
+
+.folders {
+  grid-area: folders;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 8px;
+  border-right: 1px solid var(--line);
+  overflow-y: auto;
+  min-height: 0;
+}
+
+.account header {
+  display: flex;
+  align-items: center;
+  margin-bottom: 2px;
+  padding: 3px 4px;
+  border-radius: 6px;
+  background: var(--sunken);
+}
+
+.account + .account {
+  padding-top: 8px;
+  border-top: 1px solid var(--line);
+}
+
+.account-name {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 2px;
+  border: none;
+  background: none;
+  color: var(--accent-text);
+  font: inherit;
+  font-size: 13.5px;
+  font-weight: 700;
+  cursor: pointer;
+  text-align: left;
+}
+
+.account-name span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.folder-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.folder-list li {
+  display: flex;
+  align-items: center;
+  border-radius: 6px;
+  padding-right: 2px;
+}
+
+.folder-list li:hover {
+  background: var(--sunken);
+}
+
+.folder-list li.active {
+  background: var(--accent-soft);
+  color: var(--accent-text);
+}
+
+.folder-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: var(--folder-pad) 4px;
+  border: none;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.folder-name {
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.folder-list li.is-muted .folder-name {
+  color: var(--muted);
+}
+
+.count {
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--accent-text);
+}
+
+.folder-list li.is-muted .count {
+  color: var(--muted);
+  font-weight: 400;
+}
+
+/* The bell shows on hover; a silenced folder always shows its crossed bell. */
+.mute,
+.hover-only {
+  visibility: hidden;
+}
+
+.folder-list li:hover .mute,
+.folder-list li:hover .hover-only,
+.folder-list li:focus-within .mute,
+.folder-list li:focus-within .hover-only,
+.mute.on {
+  visibility: visible;
+}
+
+.new-folder {
+  padding: 4px 4px 4px 8px;
+}
+
+.new-folder > * {
+  flex: 1;
+}
+
+/* ---- message list ---- */
+
+.list {
+  grid-area: list;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  min-width: 0;
+  border-right: 1px solid var(--line);
+  background: var(--surface);
+}
+
+.mail.pane-bottom .list {
+  border-right: none;
+  border-bottom: 1px solid var(--line);
+}
+
+.list-head {
+  display: grid;
+  gap: 8px;
+  padding: 12px 12px 10px;
+  border-bottom: 1px solid var(--line);
+}
+
+.message-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  overflow-y: auto;
+  flex: 1;
+}
+
+.more-marker {
+  height: 1px;
+}
+
+.more-loading {
+  display: flex;
+  justify-content: center;
+  padding: 14px;
+}
+
+.message {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: var(--row-pad) 8px var(--row-pad) 9px;
+  border-left: 3px solid transparent;
+  border-bottom: 1px solid var(--line);
+}
+
+.message:hover {
+  background: var(--bg);
+}
+
+.message.active,
+.message.checked {
+  background: var(--accent-soft);
+}
+
+.message.unread {
+  border-left-color: var(--accent);
+}
+
+.message .pick {
+  margin-top: 3px;
+}
+
+.message-main {
+  flex: 1;
+  min-width: 0;
+  display: grid;
+  gap: 1px;
+  padding: 0;
+  border: none;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.message .line {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--muted);
+}
+
+.message .sender {
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text);
+}
+
+.message time {
+  font-size: 12px;
+  flex: none;
+}
+
+.message .subject,
+.message .preview {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.message .preview {
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.message.unread .sender,
+.message.unread .subject {
+  font-weight: 700;
+}
+
+.message .flag {
+  visibility: hidden;
+}
+
+.message:hover .flag,
+.message:focus-within .flag,
+.message .flag.on {
+  visibility: visible;
+}
+
+/* ---- reading pane ---- */
+
+.reader {
+  grid-area: reader;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+}
+
+.reader-head {
+  padding: 14px 20px;
+  border-bottom: 1px solid var(--line);
+  display: grid;
+  gap: 10px;
+}
+
+.reader-head h1 {
+  margin: 0;
+}
+
+.reader iframe {
+  flex: 1;
+  width: 100%;
+  border: none;
+  background: #fff;
+}
+
+.reader-empty {
+  flex: 1;
+  display: grid;
+  place-content: center;
+  justify-items: center;
+  gap: 10px;
+  color: var(--muted);
+}
+
+.notice {
+  padding: 6px 10px;
+  border-radius: 6px;
+  background: var(--sunken);
+}
+
+/* ---- pages (calendar, rules, signatures, settings) ---- */
+
+.page {
+  flex: 1;
+  overflow-y: auto;
+  padding: 24px 32px 40px;
+  display: grid;
+  align-content: start;
+  gap: 18px;
+  max-width: 940px;
+}
+
+.page.wide {
+  max-width: none;
+}
+
+.empty {
+  padding: 28px;
+  border: 1px dashed var(--line);
+  border-radius: 8px;
+  text-align: center;
+  display: grid;
+  gap: 6px;
+}
+
+.card {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface);
+}
+
+.card.off .card-main {
+  opacity: 0.55;
+}
+
+.card-main {
+  flex: 1;
+  min-width: 0;
+  display: grid;
+  gap: 2px;
+  border: none;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  padding: 0;
+}
+
+button.card-main {
+  cursor: pointer;
+}
+
+.split {
+  display: grid;
+  grid-template-columns: 200px 1fr;
+  gap: 16px;
+}
+
+.tile {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 14px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  color: var(--text);
+}
+
+.tile:hover {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+
+.tile svg {
+  flex: none;
+  color: var(--accent-text);
+}
+
+.help {
+  font-size: 13px;
+  color: var(--muted);
+}
+
+.help summary {
+  cursor: pointer;
+}
+
+.device-code {
+  font: 700 28px/1 ui-monospace, monospace;
+  letter-spacing: 0.12em;
+  padding: 12px 16px;
+  border-radius: 8px;
+  background: var(--sunken);
+  user-select: all;
+}
+
+/* ---- calendar ---- */
+
+.week {
+  display: grid;
+  grid-template-columns: repeat(7, minmax(120px, 1fr));
+  gap: 8px;
+  overflow-x: auto;
+  min-height: 420px;
+}
+
+.day {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface);
+}
+
+.day header {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  color: var(--muted);
+  font-size: 12px;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+.day header strong {
+  font-size: 18px;
+  color: var(--text);
+}
+
+.day.today {
+  border-color: var(--accent);
+}
+
+.day.today header strong {
+  color: var(--accent-text);
+}
+
+.event {
+  display: block;
+  width: 100%;
+  padding: 6px 8px;
+  border: none;
+  border-radius: 6px;
+  border-left: 3px solid var(--accent);
+  background: var(--accent-soft);
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.event:hover {
+  filter: brightness(0.97);
+}
+
+.event.declined {
+  opacity: 0.55;
+  text-decoration: line-through;
+}
+
+.event.waiting {
+  border-left-style: dashed;
+}
+
+.event-time {
+  color: var(--muted);
+}
+
+.week.one {
+  grid-template-columns: 1fr;
+}
+
+.invites {
+  display: grid;
+  gap: 6px;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface);
+}
+
+.month {
+  display: grid;
+  grid-template-columns: repeat(7, minmax(90px, 1fr));
+  gap: 4px;
+}
+
+.month-head {
+  padding: 2px 6px;
+  color: var(--muted);
+  font-size: 12px;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+.month-day {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-height: 96px;
+  padding: 4px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--surface);
+  min-width: 0;
+}
+
+.month-day.other {
+  background: var(--sunken);
+}
+
+.month-day.other .month-date {
+  color: var(--muted);
+}
+
+.month-day.today {
+  border-color: var(--accent);
+}
+
+.month-day .event {
+  padding: 2px 6px;
+}
+
+.month-date {
+  align-self: flex-start;
+  padding: 0 4px;
+  border: none;
+  border-radius: 4px;
+  background: none;
+  color: inherit;
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.month-date:hover {
+  background: var(--accent-soft);
+}
+
+.month-day.today .month-date {
+  color: var(--accent-text);
+}
+
+/* ---- compose ---- */
+
+.compose-body {
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  height: min(620px, 78vh);
+}
+
+.field-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 0 16px;
+  min-height: 38px;
+  border-top: 1px solid var(--line);
+}
+
+.field-row > span {
+  width: 52px;
+  flex: none;
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.field-row > input {
+  flex: 1;
+  min-width: 0;
+  border: none;
+  background: none;
+  color: inherit;
+  font: inherit;
+  padding: 8px 0;
+}
+
+.field-row > input:focus-visible {
+  outline: none;
+}
+
+.field-row:focus-within {
+  box-shadow: inset 2px 0 0 var(--accent);
+}
+
+.format-bar {
+  padding: 4px 12px;
+  border-top: 1px solid var(--line);
+  background: var(--bg);
+}
+
+.editor {
+  flex: 1;
+  overflow-y: auto;
+  padding: 14px 16px;
+  border-top: 1px solid var(--line);
+  font-size: 15px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.editor:focus-visible {
+  outline: none;
+}
+
+.editor blockquote {
+  margin: 0 0 0 4px;
+  padding-left: 12px;
+  border-left: 3px solid var(--line);
+  color: var(--muted);
+}
+
+.editor img {
+  max-width: 100%;
+}
+
+.attach-row {
+  padding: 8px 16px;
+  border-top: 1px solid var(--line);
+}
+
+.compose-foot {
+  padding: 10px 16px;
+  border-top: 1px solid var(--line);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  * {
+    transition: none !important;
+    animation: none !important;
+  }
+}
+
+/* Flag on top, a roomy delete button beneath it, clear of the scrollbar. */
+.message .row-actions {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  margin-right: 8px;
+}
+
+.message .row-delete {
+  width: 40px;
+  visibility: hidden;
+}
+
+.message:hover .row-delete,
+.message:focus-within .row-delete {
+  visibility: visible;
+}
+
+.message.menu-open {
+  outline: 2px solid var(--mantine-primary-color-filled);
+  outline-offset: -2px;
+}
+
+/* ---- conversations, link target, warnings, address suggestions ---- */
+
+.message.reply {
+  padding-left: 28px;
+  background: var(--sunken);
+}
+
+.message .row-lead {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+}
+
+.message .thread-toggle {
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: none;
+  border-radius: 4px;
+  background: none;
+  color: inherit;
+  opacity: 0.7;
+  cursor: pointer;
+}
+
+.message .thread-toggle:hover {
+  opacity: 1;
+  background: var(--line);
+}
+
+.message .thread-size {
+  flex: none;
+  padding: 0 6px;
+  border-radius: 9px;
+  background: var(--line);
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.link-target {
+  padding: 3px 12px;
+  border-top: 1px solid var(--line);
+  background: var(--sunken);
+  color: var(--muted);
+  font-size: 12px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.notice.warning {
+  background: color-mix(in srgb, #e8a400 18%, var(--surface));
+  border: 1px solid color-mix(in srgb, #e8a400 55%, var(--line));
+}
+
+.count-dot {
+  margin-left: 4px;
+  font-size: 11px;
+  font-weight: 700;
+}
+
+.address-input {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+  display: flex;
+}
+
+.address-input > input {
+  flex: 1;
+  min-width: 0;
+  border: none;
+  background: none;
+  color: inherit;
+  font: inherit;
+  padding: 8px 0;
+}
+
+.address-input > input:focus-visible {
+  outline: none;
+}
+
+.suggestions {
+  position: absolute;
+  z-index: 20;
+  top: 100%;
+  left: 0;
+  right: 0;
+  margin: 0;
+  padding: 4px;
+  list-style: none;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  box-shadow: 0 8px 24px rgb(0 0 0 / 18%);
+}
+
+.suggestions li {
+  display: flex;
+  gap: 10px;
+  align-items: baseline;
+  padding: 6px 10px;
+  border-radius: 6px;
+  cursor: pointer;
+  white-space: nowrap;
+  overflow: hidden;
+}
+
+.suggestions li.active {
+  background: var(--accent-soft);
+}
+
+.suggestions .dim {
+  color: var(--muted);
+  font-size: 13px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.dot {
+  display: inline-block;
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  margin-right: 5px;
+  flex: none;
+}
+
+.category-chip {
+  padding: 2px 8px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+}
+
+.lock-screen {
+  position: fixed;
+  inset: 0;
+  z-index: 1000;
+  display: grid;
+  place-items: center;
+  background: var(--bg);
+}
+
+/* ---- attachment preview ---- */
+
+.preview-body {
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  height: 80vh;
+}
+
+.preview-bar {
+  padding: 8px 16px;
+  border-bottom: 1px solid var(--line);
+}
+
+.preview-area {
+  flex: 1;
+  overflow: auto;
+  padding: 16px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 12px;
+  background: var(--sunken);
+}
+
+.preview-area img {
+  max-width: 100%;
+  height: auto;
+  background: #fff;
+}
+
+.preview-area pre {
+  align-self: stretch;
+  margin: 0;
+  padding: 12px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-size: 13px;
+}
+
+.pdf-pages {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 12px;
+}
+
+.pdf-page {
+  max-width: 100%;
+  height: auto;
+  background: #fff;
+  box-shadow: 0 1px 6px rgb(0 0 0 / 25%);
+}
+
+.editor table td {
+  border: 1px solid var(--line);
+}
+
+.editor h1,
+.editor h2,
+.editor h3 {
+  margin: 0.4em 0;
+}
+
+.format-bar {
+  row-gap: 4px;
+}
+
+.message-list .day-head {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  padding: 4px 12px;
+  border-bottom: 1px solid var(--line);
+  background: var(--sunken);
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+.folder-list li.drop-here {
+  outline: 2px dashed var(--mantine-primary-color-filled);
+  outline-offset: -2px;
+  background: var(--accent-soft);
+}
+
+/* Drag these edges to make a pane wider or narrower. Each sits exactly on
+   the line between two panes, placed from the same width the panes use. */
+.split {
+  position: absolute;
+  grid-row: 2 / -1;
+  grid-column: 1 / -1;
+  top: 0;
+  bottom: 0;
+  width: 7px;
+  z-index: 5;
+  cursor: col-resize;
+  touch-action: none;
+}
+
+.split::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  width: 3px;
+  border-radius: 2px;
+  background: transparent;
+  transition: background 0.12s;
+}
+
+.split:hover::after,
+.split.dragging::after {
+  background: var(--mantine-primary-color-filled);
+}
+
+.split-folders {
+  left: calc(var(--folders-w, 236px) - 1px);
+}
+
+.split-list {
+  left: calc(var(--folders-w, 236px) + var(--list-w, 380px) - 1px);
+}
+
+.mail.pane-bottom .split-list,
+.mail.pane-off .split-list {
+  display: none;
+}
+
+.mail.resizing {
+  user-select: none;
+  cursor: col-resize;
+}
+
+.mail.resizing iframe {
+  pointer-events: none;
+}
+
+/* Scrollbars get a strip of their own instead of floating over the content,
+   where they swallowed clicks meant for buttons at a pane's right edge. */
+*::-webkit-scrollbar {
+  width: 10px;
+  height: 10px;
+}
+
+*::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+*::-webkit-scrollbar-thumb {
+  border: 2px solid transparent;
+  border-radius: 6px;
+  background: var(--line);
+  background-clip: content-box;
+}
+
+*::-webkit-scrollbar-thumb:hover {
+  background: var(--muted);
+  background-clip: content-box;
+}
+
+*::-webkit-scrollbar-corner {
+  background: transparent;
+}
+
+.account-unread {
+  flex: none;
+  min-width: 22px;
+  margin: 0 6px;
+  padding: 1px 7px;
+  border-radius: 10px;
+  background: var(--mantine-primary-color-filled);
+  color: #fff;
+  font-size: 12px;
+  font-weight: 700;
+  text-align: center;
+}
