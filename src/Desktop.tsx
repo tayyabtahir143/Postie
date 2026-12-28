@@ -201,7 +201,7 @@ export function DesktopSettings(props: { prefs: Prefs; updatePrefs: (p: Prefs) =
               Clear mail kept on this computer
             </Button>
             <Text size="xs" c="dimmed" maw={420}>
-              To start quickly, recent message lists and messages you have opened are kept in a private folder on this computer, unencrypted.
+              So that mail opens at once and can be read offline, a copy of your mail is kept in a private folder on this computer, encrypted with a key from your desktop keyring.
             </Text>
           </Group>
         </Stack>

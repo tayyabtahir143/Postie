@@ -831,6 +831,22 @@ impl GmailAccount {
         Ok(decode_b64(v["raw"].as_str().unwrap_or("")))
     }
 
+    /// Add a message from a file to this mailbox, under `folder`, keeping its own date.
+    pub async fn import(&self, folder: &str, raw: &[u8], read: bool, flagged: bool) -> Res<()> {
+        let mut labels: Vec<&str> = Vec::new();
+        if folder != ALL_MAIL && folder != "STARRED" {
+            labels.push(folder);
+        }
+        if !read {
+            labels.push("UNREAD");
+        }
+        if flagged || folder == "STARRED" {
+            labels.push("STARRED");
+        }
+        let body = json!({ "raw": URL_SAFE_NO_PAD.encode(raw), "labelIds": labels });
+        self.call(Method::POST, "/messages", &[("internalDateSource", "dateHeader")], Some(body)).await.map(|_| ())
+    }
+
     async fn modify(&self, gid: &str, add: &[String], remove: &[String]) -> Res<()> {
         if add.is_empty() && remove.is_empty() {
             return Ok(());

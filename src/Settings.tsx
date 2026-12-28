@@ -3,6 +3,7 @@ import { Check, Plus, RefreshCw, Trash2 } from "lucide-react";
 import { useEffect, useState } from "react";
 import { api, hasAutoReply, type Account, type AutoReply, type Density, type Prefs, type ReadingPane, type SignInClients, type SignInSetup, type ThemeName } from "./api";
 import { AiAccess } from "./AiAccess";
+import { MailFiles } from "./MailFiles";
 import { setUi, useUi } from "./local";
 import { DesktopSettings, SoundAndReminders } from "./Desktop";
 import { accents, themeNames } from "./theme";
@@ -174,6 +175,8 @@ export function Settings(props: {
       <SoundAndReminders prefs={prefs} updatePrefs={updatePrefs} notify={notify} />
 
       <DesktopSettings prefs={prefs} updatePrefs={updatePrefs} notify={notify} />
+
+      <MailFiles accounts={accounts} notify={notify} />
 
       <AiAccess notify={notify} />
 

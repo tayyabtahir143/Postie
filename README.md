@@ -35,6 +35,7 @@
 
 - **Gmail and Google Workspace** through the Gmail API, with "Sign in with Google".
 - **Microsoft 365, Outlook.com and Hotmail** through Microsoft Graph, with "Sign in with Microsoft".
+- **Yahoo Mail** with just your address and an app password (AOL and iCloud addresses are recognised too).
 - **Any other mailbox** over IMAP and SMTP.
 - Several accounts side by side, plus an **All inboxes** view that merges them.
 - Each account's unread count is shown next to its address, even when its folders are folded away.
@@ -77,6 +78,7 @@
 
 - **Attachment preview** for pictures, PDFs and text, or open in the usual app. Files that can run a program are never opened straight from mail.
 - **Print** (Ctrl+P), and **save a message** as an `.eml` file.
+- **Export and import**: save a folder or a whole account, attachments included, into one `.mbox` file that other mail apps can open too, and import such a file (or a single `.eml`) into any account. Folders and read/flagged marks are put back. A password makes the file an encrypted `.mbox.age`, which the [age](https://age-encryption.org) tool can also open.
 - **Unsubscribe** button when the sender offers a way to leave a list.
 - Remote pictures are blocked until you allow them.
 - Warnings on messages that look forged, and a check before opening a link whose text shows one site but leads to another.
@@ -206,6 +208,10 @@ Postie asks for these permissions: mail (`https://mail.google.com/`), Gmail filt
 
 A work organisation's administrator may need to approve the app before its staff can sign in.
 
+### Yahoo Mail
+
+Choose **Yahoo Mail** and enter your address and an **app password** (Yahoo account → Security → Generate app password). Yahoo does not accept your normal password in mail apps.
+
 ### Other mailboxes (IMAP and SMTP)
 
 Choose **Other email account**, then enter your address, the IMAP and SMTP servers, and your password or app password. Rules for these accounts are run by Postie itself while it is open.
@@ -285,7 +291,7 @@ It works while Postie is running; in the tray is enough.
 | Pins, categories, snoozes, saved searches, pane widths | `~/.config/dev.postie.app/postie-ui.json` |
 | Passwords, sign-in tokens, the app-lock record, the AI access token | The desktop keyring (Secret Service), under `dev.postie.app`. Never in a file. |
 | Saved copies of message lists, for fast start-up | `~/.cache/dev.postie.app/` (clear it from Settings) |
-| The local copy of your mail: message lists and the texts of messages you opened or that were fetched ahead | `~/.local/share/dev.postie.app/mail.db` (SQLite, readable only by your user, **not encrypted**; clear it from Settings) |
+| The local copy of your mail: message lists and the texts of messages you opened or that were fetched ahead | `~/.local/share/dev.postie.app/mail.db` (SQLite, readable only by your user and **encrypted** with a key kept in the keyring; clear it or move it to another folder from Settings) |
 
 Postie talks only to your mail providers. It has no server of its own and sends no usage data anywhere.
 
@@ -302,7 +308,8 @@ Messages are shown in a locked-down frame that runs no scripts, and links open i
 | Other mailboxes | `imap` and `lettre` (SMTP) |
 | Sign-in | OAuth 2 with PKCE over a loopback address |
 | Secrets | `keyring` (Secret Service) |
-| Local mail copy | SQLite through `rusqlite` |
+| Local mail copy | SQLite with SQLCipher encryption, through `rusqlite` |
+| Protected export files | `age` |
 | PDF preview | pdf.js |
 | AI access | MCP over HTTP on localhost, served with `axum` |
 
@@ -335,7 +342,8 @@ src-tauri/src/        Backend (Rust)
   mcp.rs              AI access (MCP) server
   oauth.rs            Sign-in with Google and Microsoft
   rules.rs            Rule matching
-  store.rs            Local mail copy (SQLite)
+  store.rs            Local mail copy (encrypted SQLite)
+  transfer.rs         Export and import of mail files, storage folder
   sync.rs             Background download of folders and message texts
   desktop.rs          Autostart, launcher, sound, PGP, app lock
   secrets.rs          Keyring storage
@@ -363,7 +371,9 @@ Postie is a young project, used daily by its author on Fedora with GNOME.
 - The "With files" view on plain IMAP filters the mail already loaded, because those servers cannot search for attachments.
 - The AI assistant reads messages as plain text (up to 30,000 characters) and cannot open attachments or use the calendar.
 - The local copy holds the newest 2,000 messages per folder; older mail, and searches that use operators or quotes, are answered by the server. Gmail's "All Mail" is not downloaded. A change made on another device to older mail can take a few minutes to show.
-- The local copy is not encrypted. Use disk encryption if others can reach your files.
+- The local copy is encrypted against being copied or read from outside your session; it does not protect against programs running as you while you are logged in. If the keyring loses its key, the copy is downloaded again.
+- Importing into a Microsoft account rebuilds each message from its parts (text, people, date, attachments); the original technical headers are not kept. A whole-account export fetches messages one at a time and can take a long while.
+- On Gmail, rules run on Google's side only if the sign-in includes the filter permission; otherwise Postie files new mail itself while it is open.
 - No automatic updates yet.
 
 Bug reports and suggestions are welcome in the issue tracker.

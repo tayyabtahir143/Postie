@@ -275,6 +275,14 @@ export const api = {
   respondEvent: (account: string, id: string, response: "accepted" | "declined" | "tentative") => invoke<void>("respond_event", { account, id, response }),
   getAutoReply: (account: string) => invoke<AutoReply>("get_auto_reply", { account }),
   setAutoReply: (account: string, reply: AutoReply) => invoke<void>("set_auto_reply", { account, reply }),
+  /** Write a folder (or, with no folder, the whole account) into a mailbox file. */
+  exportMail: (account: string, folderId: string | null, path: string, password: string | null) => invoke<TransferOutcome>("export_mail", { account, folderId, path, password }),
+  /** Upload the messages of a mailbox file into an account. */
+  importMail: (account: string, folderId: string, path: string, keepFolders: boolean, password: string | null) => invoke<TransferOutcome>("import_mail", { account, folderId, path, keepFolders, password }),
+  stopTransfer: () => invoke<void>("stop_transfer"),
+  mailStorage: () => invoke<MailStorage>("mail_storage"),
+  /** Move the local copy of mail; `null` puts it back in the standard place. */
+  setMailDir: (dir: string | null) => invoke<void>("set_mail_dir", { dir }),
   saveMessage: (account: string, id: string, subject: string) => invoke<string>("save_message", { account, id, subject }),
   previewAttachment: (account: string, messageId: string, attachmentId: string) => invoke<{ name: string; data: string }>("preview_attachment", { account, messageId, attachmentId }),
   openAttachment: (account: string, messageId: string, attachmentId: string) => invoke<void>("open_attachment", { account, messageId, attachmentId }),
@@ -302,3 +310,6 @@ export const api = {
   pgpOpen: (armored: string) => invoke<{ text: string; signedBy: string }>("pgp_open", { armored }),
   simulateIncoming: (account: string) => invoke<Delivery>("simulate_incoming", { account }),
 };
+
+export type TransferOutcome = { done: number; skipped: number; stopped: boolean; problem: string };
+export type MailStorage = { dir: string; standard: string; isStandard: boolean; bytes: number; encrypted: boolean; unreachable: string | null };

@@ -238,6 +238,10 @@ impl Demo {
         Ok(draft_mime(&m.summary.from.name, &m.summary.from.address, &out, &format!("{id}@postie.example")))
     }
 
+    pub async fn import(&self, _folder: &str, _raw: &[u8], _read: bool, _flagged: bool) -> Res<()> {
+        Err("The sample mailbox can't take imported mail.".into())
+    }
+
     pub async fn save_draft(&self, out: &Outgoing, existing: Option<&str>) -> Res<String> {
         let mut d = self.lock();
         if let Some(old) = existing {

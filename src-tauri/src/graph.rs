@@ -308,6 +308,90 @@ impl GraphClient {
         Ok(resp.bytes().await.map_err(err)?.to_vec())
     }
 
+    /// Add a message from a file to `folder`. Microsoft only takes a whole
+    /// mail file as a draft, so the message is rebuilt from its parts and
+    /// marked as received mail with its own date.
+    pub async fn import(&self, folder: &str, raw: &[u8], read: bool, flagged: bool) -> Res<()> {
+        /// The most Microsoft takes in one ordinary request.
+        const SMALL: usize = 3_000_000;
+        /// Larger files go up in pieces of this size (a multiple of 320 KiB).
+        const PIECE: usize = 3_276_800;
+        let people = |list: Vec<Address>| -> Vec<Value> { list.into_iter().filter(|p| !p.address.is_empty()).map(|p| json!({ "emailAddress": { "name": p.name, "address": p.address } })).collect() };
+        let (message, files) = {
+            let msg = mail_parser::MessageParser::default().parse(raw).ok_or("This message couldn't be read.")?;
+            let (kind, content) = match msg.body_html(0) {
+                Some(html) => ("html", html.into_owned()),
+                None => ("text", msg.body_text(0).map(|t| t.into_owned()).unwrap_or_default()),
+            };
+            let mut props = vec![json!({ "id": "Integer 0x0E07", "value": "1" })];
+            if let Some(when) = msg.date().map(|d| d.to_rfc3339()).and_then(|d| chrono::DateTime::parse_from_rfc3339(&d).ok()) {
+                let stamp = when.with_timezone(&chrono::Utc).to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+                props.push(json!({ "id": "SystemTime 0x0E06", "value": stamp }));
+                props.push(json!({ "id": "SystemTime 0x0039", "value": stamp }));
+            }
+            let mut message = json!({
+                "subject": msg.subject().unwrap_or(""),
+                "body": { "contentType": kind, "content": content },
+                "toRecipients": people(crate::imap_backend::addresses(msg.to())),
+                "ccRecipients": people(crate::imap_backend::addresses(msg.cc())),
+                "bccRecipients": people(crate::imap_backend::addresses(msg.bcc())),
+                "isRead": read,
+                "singleValueExtendedProperties": props,
+            });
+            if let Some(from) = people(crate::imap_backend::addresses(msg.from())).into_iter().next() {
+                message["from"] = from.clone();
+                message["sender"] = from;
+            }
+            if let Some(id) = msg.message_id() {
+                message["internetMessageId"] = json!(format!("<{id}>"));
+            }
+            if flagged {
+                message["flag"] = json!({ "flagStatus": "flagged" });
+            }
+            let files: Vec<(String, String, Option<String>, Vec<u8>)> = msg
+                .attachments()
+                .map(|p| {
+                    let mime = p.content_type().map(|c| format!("{}/{}", c.ctype(), c.subtype().unwrap_or("octet-stream"))).unwrap_or_else(|| "application/octet-stream".into());
+                    (p.attachment_name().unwrap_or("attachment").to_string(), mime, p.content_id().map(|c| c.trim_matches(['<', '>']).to_string()), p.decoded().into_owned())
+                })
+                .collect();
+            (message, files)
+        };
+        let made = self.call(Method::POST, &format!("/me/mailFolders/{}/messages", enc(folder)), Some(message)).await?;
+        let id = made["id"].as_str().ok_or("Microsoft 365 didn't confirm the new message.")?.to_string();
+        let attach = async {
+            for (name, mime, cid, bytes) in &files {
+                if bytes.len() <= SMALL {
+                    let mut file = json!({ "@odata.type": "#microsoft.graph.fileAttachment", "name": name, "contentType": mime, "contentBytes": base64::engine::general_purpose::STANDARD.encode(bytes) });
+                    if let Some(cid) = cid {
+                        file["contentId"] = json!(cid);
+                        file["isInline"] = json!(true);
+                    }
+                    self.call(Method::POST, &format!("/me/messages/{}/attachments", enc(&id)), Some(file)).await?;
+                    continue;
+                }
+                let item = json!({ "AttachmentItem": { "attachmentType": "file", "name": name, "size": bytes.len(), "contentType": mime } });
+                let session = self.call(Method::POST, &format!("/me/messages/{}/attachments/createUploadSession", enc(&id)), Some(item)).await?;
+                let url = session["uploadUrl"].as_str().ok_or("Microsoft 365 didn't open an upload for a large file.")?;
+                for (n, piece) in bytes.chunks(PIECE).enumerate() {
+                    let start = n * PIECE;
+                    let range = format!("bytes {}-{}/{}", start, start + piece.len() - 1, bytes.len());
+                    let resp = self.http.put(url).header("Content-Range", range).header("Content-Type", "application/octet-stream").body(piece.to_vec()).send().await.map_err(err)?;
+                    if !resp.status().is_success() {
+                        return Err(format!("Microsoft 365 returned {} while a large file was going up.", resp.status().as_u16()));
+                    }
+                }
+            }
+            Ok(())
+        };
+        let done: Res<()> = attach.await;
+        if done.is_err() {
+            // Half a message is worse than none.
+            let _ = self.call(Method::DELETE, &format!("/me/messages/{}", enc(&id)), None).await;
+        }
+        done
+    }
+
     pub fn well_known(&self, folder_id: &str) -> Option<String> {
         self.well_known.get(folder_id).cloned()
     }

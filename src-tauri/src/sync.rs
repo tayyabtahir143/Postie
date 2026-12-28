@@ -124,6 +124,11 @@ async fn walk(app: &AppHandle, backend: &Arc<Backend>, account: &str, f: &Folder
     if !full && was.counts == counts {
         return Ok(0);
     }
+    // New Inbox mail goes past the account's rules before it is saved here,
+    // so mail a rule files elsewhere is never shown in the Inbox first.
+    if f.well_known.as_deref() == Some("inbox") && app.state::<AppState>().uses_local_rules(account) {
+        super::poll_one(app, account, backend).await;
+    }
     let (mut skip, mut pages, mut quiet, mut changed, mut complete) = (0u32, 0u32, 0u32, false, false);
     let mut above: Option<String> = None;
     while skip < KEEP_PER_FOLDER {

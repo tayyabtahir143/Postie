@@ -280,6 +280,8 @@ pub struct Store {
     pub scheduled: Vec<Scheduled>,
     /// AI access (the local MCP server).
     pub mcp: crate::mcp::McpSettings,
+    /// Where the local copy of mail is kept, when not in the standard place.
+    pub mail_dir: Option<String>,
 }
 
 /// A message waiting to be sent at a set time (also how "undo send" works).

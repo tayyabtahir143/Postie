@@ -48,6 +48,7 @@ macro_rules! each {
 
 mod mcp;
 mod sync;
+mod transfer;
 
 struct AppState {
     /// The AI access server, when it is switched on.
@@ -419,13 +420,37 @@ async fn pgp_open(armored: String) -> Res<desktop::Decrypted> {
     tauri::async_runtime::spawn_blocking(move || desktop::pgp_open(&armored)).await.map_err(err)?
 }
 
+/// One check at a time per account, so new mail is never announced or filed twice.
+fn poll_turn(account: &str) -> Arc<tokio::sync::Mutex<()>> {
+    static TURNS: Mutex<Option<HashMap<String, Arc<tokio::sync::Mutex<()>>>>> = Mutex::new(None);
+    lock(&TURNS).get_or_insert_with(HashMap::new).entry(account.to_string()).or_default().clone()
+}
+
+/// Look for new mail in one account: apply its rules, announce what came,
+/// and, when a rule moved something out of the Inbox, bring the saved Inbox
+/// in line straight away so the moved mail doesn't linger on screen.
+async fn poll_one(app: &AppHandle, account: &str, backend: &Arc<Backend>) {
+    let state = app.state::<AppState>();
+    let turn = poll_turn(account);
+    let _turn = turn.lock().await;
+    let rules = if state.uses_local_rules(account) { state.local_rules(account) } else { vec![] };
+    let new = each!(&**backend, b => b.poll(&rules).await);
+    let inbox = each!(&**backend, b => b.inbox_id()).unwrap_or_default();
+    if !rules.is_empty() && new.iter().any(|m| m.folder_id != inbox) {
+        if let (Some(kept), Ok(page)) = (store::get(), each!(&**backend, b => b.messages(&inbox, 50, 0).await)) {
+            kept.reconcile(account, &inbox, &page, store::Scope::Head);
+            kept.mark_synced(account, &inbox);
+            let _ = app.emit("mail:synced", serde_json::json!({ "account": account, "folderId": inbox }));
+        }
+    }
+    announce(app, &state, account, backend, &new);
+}
+
 async fn poll_all(app: &AppHandle) {
     let state = app.state::<AppState>();
     let backends: Vec<(String, Arc<Backend>)> = state.backends.read().await.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
     for (account, backend) in backends {
-        let rules = if state.uses_local_rules(&account) { state.local_rules(&account) } else { vec![] };
-        let new = each!(&*backend, b => b.poll(&rules).await);
-        announce(app, &state, &account, &backend, &new);
+        poll_one(app, &account, &backend).await;
     }
 }
 
@@ -711,7 +736,13 @@ async fn list_messages(app: AppHandle, state: State<'_, AppState>, account: Stri
         }
         kept.mark_synced(&account, &folder_id);
         let (app, backend, account, folder_id) = (app.clone(), backend.clone(), account.clone(), folder_id.clone());
+        // In an Inbox with rules of its own, new mail is run past the rules
+        // first, so mail a rule files elsewhere never shows up here.
+        let rules_first = state.uses_local_rules(&account) && !state.local_rules(&account).is_empty() && each!(&*backend, b => b.inbox_id()).is_ok_and(|inbox| inbox == folder_id);
         tauri::async_runtime::spawn(async move {
+            if rules_first {
+                poll_one(&app, &account, &backend).await;
+            }
             match each!(&*backend, b => b.messages(&folder_id, top, 0).await) {
                 Ok(page) => {
                     if kept.reconcile(&account, &folder_id, &page, store::Scope::Head) {
@@ -1413,12 +1444,34 @@ pub fn run() {
         .setup(|app| {
             let path = app.path().app_config_dir()?.join("postie.json");
             desktop::bring_over_old_settings(&path);
-            // Mail kept on this computer; without it the app still works, asking the server each time.
-            match app.path().app_data_dir().map_err(err).and_then(|dir| store::open(&dir)) {
-                Ok(()) => eprintln!("[store] local mail store ready"),
-                Err(e) => eprintln!("[store] local mail store could not be opened: {e}"),
-            }
             let store: Store = std::fs::read_to_string(&path).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
+            // Mail kept on this computer; without it the app still works, asking the server each time.
+            // It is encrypted with a key from the keyring. If the keyring can't be asked, an
+            // already-encrypted copy stays shut for this run rather than being replaced.
+            let key = match secrets::store_key() {
+                Ok(key) => Some(key),
+                Err(e) => {
+                    eprintln!("[store] the keyring gave no key for the mail store: {e}");
+                    None
+                }
+            };
+            // A folder chosen in Settings comes first; if it can't be reached (a drive that
+            // isn't plugged in, say) the standard place is used for this run.
+            let chosen = store.mail_dir.as_deref().map(PathBuf::from).filter(|dir| match store::open(dir, key.as_deref()) {
+                Ok(()) => true,
+                Err(e) => {
+                    eprintln!("[store] the chosen mail folder could not be opened: {e}");
+                    false
+                }
+            });
+            if chosen.is_none() {
+                if let Err(e) = app.path().app_data_dir().map_err(err).and_then(|dir| store::open(&dir, key.as_deref())) {
+                    eprintln!("[store] local mail store could not be opened: {e}");
+                }
+            }
+            if store::get().is_some() {
+                eprintln!("[store] local mail store ready ({})", if store::encrypted() { "encrypted" } else { "not encrypted" });
+            }
             app.manage(AppState {
                 mcp: mcp::Runtime::default(),
                 store: Mutex::new(store),
@@ -1473,6 +1526,11 @@ pub fn run() {
             mcp::get_mcp,
             mcp::set_mcp,
             mcp::reset_mcp_token,
+            transfer::export_mail,
+            transfer::import_mail,
+            transfer::stop_transfer,
+            transfer::mail_storage,
+            transfer::set_mail_dir,
             list_accounts,
             retry_account,
             add_demo_account,

@@ -518,6 +518,19 @@ impl Inner {
         })
     }
 
+    /// Add a message from a file to `folder`, keeping its own date.
+    fn import(&self, folder: &str, raw: &[u8], read: bool, flagged: bool) -> Res<()> {
+        let date = MessageParser::default().parse_headers(raw).and_then(|m| m.date().map(|d| d.to_rfc3339())).and_then(|d| chrono::DateTime::parse_from_rfc3339(&d).ok());
+        let mut flags = Vec::new();
+        if read {
+            flags.push(Flag::Seen);
+        }
+        if flagged {
+            flags.push(Flag::Flagged);
+        }
+        self.with(|s| s.append_with_flags_and_date(folder, raw, &flags, date).map_err(err))
+    }
+
     /// Keep an unfinished message in the Drafts folder. A mail file can't be
     /// changed in place, so the new copy is added first and the old one removed.
     fn save_draft(&self, out: &Outgoing, existing: Option<&str>) -> Res<String> {
@@ -744,6 +757,10 @@ impl ImapAccount {
     pub async fn send(&self, out: &Outgoing) -> Res<()> {
         let out = out.clone();
         self.run("send", move |i| i.send(&out)).await
+    }
+    pub async fn import(&self, folder: &str, raw: &[u8], read: bool, flagged: bool) -> Res<()> {
+        let (folder, raw) = (folder.to_string(), raw.to_vec());
+        self.run("import", move |i| i.import(&folder, &raw, read, flagged)).await
     }
     /// The whole message exactly as it was delivered, for saving as a file.
     pub async fn raw(&self, id: &str) -> Res<Vec<u8>> {

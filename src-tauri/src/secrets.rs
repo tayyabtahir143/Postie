@@ -48,3 +48,22 @@ pub async fn clear(account: String) {
     })
     .await;
 }
+
+/// The key the local copy of mail is encrypted with: made once, then kept in
+/// the keyring. An error means the keyring could not be asked, which is not
+/// the same as there being no key yet.
+pub fn store_key() -> Res<String> {
+    use std::io::Read;
+    let entry = keyring::Entry::new(SERVICE, "mail-store-key").map_err(err)?;
+    match entry.get_password() {
+        Ok(key) => Ok(key),
+        Err(keyring::Error::NoEntry) => {
+            let mut bytes = [0u8; 32];
+            std::fs::File::open("/dev/urandom").and_then(|mut f| f.read_exact(&mut bytes)).map_err(err)?;
+            let key: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
+            entry.set_password(&key).map_err(err)?;
+            Ok(key)
+        }
+        Err(e) => Err(err(e)),
+    }
+}

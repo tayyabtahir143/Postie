@@ -9,7 +9,7 @@
 
 use crate::model::{Folder, MessageFull, MessageSummary};
 use rusqlite::{params, Connection, OptionalExtension};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 
 /// Message texts kept at most; the oldest-read go first.
@@ -32,6 +32,145 @@ pub enum Scope<'a> {
 }
 
 static STORE: OnceLock<Store> = OnceLock::new();
+/// The folder the database is in now.
+static DIR: Mutex<Option<PathBuf>> = Mutex::new(None);
+
+pub fn folder() -> Option<PathBuf> {
+    DIR.lock().unwrap_or_else(|e| e.into_inner()).clone()
+}
+
+const FILES: [&str; 3] = ["mail.db", "mail.db-wal", "mail.db-shm"];
+
+/// The key the database is encrypted with (64 hex characters), when it is.
+static KEY: Mutex<Option<String>> = Mutex::new(None);
+
+fn key() -> Option<String> {
+    KEY.lock().unwrap_or_else(|e| e.into_inner()).clone()
+}
+
+/// Whether the database on disk is encrypted.
+pub fn encrypted() -> bool {
+    key().is_some()
+}
+
+fn key_clause(key: &str) -> Result<String, String> {
+    if key.len() == 64 && key.bytes().all(|b| b.is_ascii_hexdigit()) {
+        Ok(format!("\"x'{key}'\""))
+    } else {
+        Err("The mail store's key is not in the expected form.".into())
+    }
+}
+
+/// Whether a file is a database anyone can read (not encrypted).
+fn is_plain(file: &Path) -> bool {
+    use std::io::Read;
+    let mut head = [0u8; 16];
+    std::fs::File::open(file).and_then(|mut f| f.read_exact(&mut head)).is_ok() && &head == b"SQLite format 3\0"
+}
+
+fn remove_files(dir: &Path) {
+    for name in FILES {
+        let _ = std::fs::remove_file(dir.join(name));
+    }
+}
+
+/// Open a database file, with its key when it is encrypted, and make sure it can be read.
+fn connect(file: &Path, key: Option<&str>) -> Result<Connection, String> {
+    let db = Connection::open(file).map_err(|e| e.to_string())?;
+    if let Some(key) = key {
+        db.execute_batch(&format!("PRAGMA key = {};", key_clause(key)?)).map_err(|e| e.to_string())?;
+    }
+    db.query_row("SELECT count(*) FROM sqlite_master", [], |_| Ok(())).map_err(|e| e.to_string())?;
+    Ok(db)
+}
+
+/// Write everything in `db` into a new database at `target`, encrypted with `key` if given.
+fn copy_into(db: &Connection, target: &Path, key: Option<&str>) -> Result<(), String> {
+    let Some(key) = key else {
+        return db.execute("VACUUM INTO ?1", params![target.to_string_lossy()]).map(|_| ()).map_err(|e| e.to_string());
+    };
+    db.execute(&format!("ATTACH DATABASE ?1 AS copy KEY {}", key_clause(key)?), params![target.to_string_lossy()]).map_err(|e| e.to_string())?;
+    let copied = db.query_row("SELECT sqlcipher_export('copy')", [], |_| Ok(())).map_err(|e| e.to_string());
+    let _ = db.execute_batch("DETACH DATABASE copy;");
+    copied
+}
+
+/// Open the database in `dir`. With a key, a database left unencrypted by an
+/// earlier version is encrypted first, and one that the key doesn't open is
+/// started afresh: it is only a copy of what the mail servers hold.
+fn opened(dir: &Path, key: Option<&str>) -> Result<Connection, String> {
+    private_dir(dir)?;
+    let file = dir.join("mail.db");
+    if let Some(key) = key {
+        if is_plain(&file) {
+            let fresh = dir.join("mail.db.new");
+            let _ = std::fs::remove_file(&fresh);
+            let converted = Connection::open(&file).map_err(|e| e.to_string()).and_then(|old| {
+                let _ = old.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);");
+                copy_into(&old, &fresh, Some(key))
+            });
+            remove_files(dir);
+            match converted {
+                Ok(()) => std::fs::rename(&fresh, &file).map_err(|e| e.to_string())?,
+                Err(e) => {
+                    let _ = std::fs::remove_file(&fresh);
+                    eprintln!("[store] the saved mail could not be encrypted and was removed, to be downloaded again: {e}");
+                }
+            }
+        } else if file.exists() && connect(&file, Some(key)).is_err() {
+            eprintln!("[store] the saved mail could not be opened with this computer's key and was removed, to be downloaded again");
+            remove_files(dir);
+        }
+    }
+    let db = connect(&file, key)?;
+    private_files(dir);
+    Ok(db)
+}
+
+fn private_dir(dir: &Path) -> Result<(), String> {
+    use std::os::unix::fs::DirBuilderExt;
+    if !dir.exists() {
+        std::fs::DirBuilder::new().recursive(true).mode(0o700).create(dir).map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+fn private_files(dir: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+    for name in FILES {
+        let _ = std::fs::set_permissions(dir.join(name), std::fs::Permissions::from_mode(0o600));
+    }
+}
+
+/// Move the database into `dir` and carry on using it there. Nothing changes
+/// if the copy fails.
+pub fn relocate(dir: &Path) -> Result<(), String> {
+    let store = get().ok_or("The local mail store isn't open.")?;
+    let old = folder().ok_or("The local mail store isn't open.")?;
+    if old == dir {
+        return Ok(());
+    }
+    private_dir(dir).map_err(|e| format!("That folder can't be used: {e}"))?;
+    let target = dir.join("mail.db");
+    if target.exists() {
+        return Err("That folder already has a mail.db file. Choose another folder, or remove that file first.".into());
+    }
+    let mut db = store.db();
+    let key = key();
+    let copied = copy_into(&db, &target, key.as_deref()).and_then(|_| connect(&target, key.as_deref())).and_then(|new| Store::prepare(&new).map(|_| new));
+    let new = match copied {
+        Ok(new) => new,
+        Err(e) => {
+            let _ = std::fs::remove_file(&target);
+            return Err(format!("The mail couldn't be copied there: {e}"));
+        }
+    };
+    private_files(dir);
+    drop(std::mem::replace(&mut *db, new));
+    remove_files(&old);
+    *DIR.lock().unwrap_or_else(|e| e.into_inner()) = Some(dir.to_path_buf());
+    Ok(())
+}
 
 /// The app's store, once `open` has run. Callers carry on without it if it
 /// could not be opened: the app then simply asks the server every time.
@@ -39,18 +178,15 @@ pub fn get() -> Option<&'static Store> {
     STORE.get()
 }
 
-/// Open (or create) the database in `dir`, readable by this user only.
-pub fn open(dir: &Path) -> Result<(), String> {
-    use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
-    if !dir.exists() {
-        std::fs::DirBuilder::new().recursive(true).mode(0o700).create(dir).map_err(|e| e.to_string())?;
+/// Open (or create) the database in `dir`, readable by this user only and,
+/// when a key is given, encrypted with it.
+pub fn open(dir: &Path, key: Option<&str>) -> Result<(), String> {
+    let store = Store::at(opened(dir, key)?)?;
+    private_files(dir);
+    if STORE.set(store).is_ok() {
+        *DIR.lock().unwrap_or_else(|e| e.into_inner()) = Some(dir.to_path_buf());
+        *KEY.lock().unwrap_or_else(|e| e.into_inner()) = key.map(String::from);
     }
-    let file = dir.join("mail.db");
-    let store = Store::at(Connection::open(&file).map_err(|e| e.to_string())?)?;
-    for name in ["mail.db", "mail.db-wal", "mail.db-shm"] {
-        let _ = std::fs::set_permissions(dir.join(name), std::fs::Permissions::from_mode(0o600));
-    }
-    let _ = STORE.set(store);
     Ok(())
 }
 
@@ -70,6 +206,11 @@ fn now() -> i64 {
 
 impl Store {
     fn at(db: Connection) -> Result<Store, String> {
+        Store::prepare(&db)?;
+        Ok(Store(Mutex::new(db)))
+    }
+
+    fn prepare(db: &Connection) -> Result<(), String> {
         db.execute_batch(
             "PRAGMA journal_mode = WAL;
              PRAGMA synchronous = NORMAL;
@@ -81,8 +222,7 @@ impl Store {
              CREATE TABLE IF NOT EXISTS details (account TEXT NOT NULL, id TEXT NOT NULL, json TEXT NOT NULL, PRIMARY KEY (account, id));
              CREATE TABLE IF NOT EXISTS notes (key TEXT PRIMARY KEY, value TEXT NOT NULL);",
         )
-        .map_err(|e| e.to_string())?;
-        Ok(Store(Mutex::new(db)))
+        .map_err(|e| e.to_string())
     }
 
     #[cfg(test)]
@@ -347,6 +487,52 @@ impl Store {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_unencrypted_database_is_encrypted_when_first_opened_with_a_key() {
+        let dir = std::env::temp_dir().join(format!("postie-convert-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let key = "0123456789abcdef".repeat(4);
+        {
+            let plain = Store::at(opened(&dir, None).unwrap()).unwrap();
+            plain.set_note("subject", "a very recognisable phrase");
+        }
+        assert!(is_plain(&dir.join("mail.db")));
+        let locked = Store::at(opened(&dir, Some(&key)).unwrap()).unwrap();
+        assert_eq!(locked.note("subject").as_deref(), Some("a very recognisable phrase"));
+        drop(locked);
+        let bytes = std::fs::read(dir.join("mail.db")).unwrap();
+        assert!(!is_plain(&dir.join("mail.db")));
+        assert!(!bytes.windows(12).any(|w| w == b"recognisable"));
+        // Without the key it can't be read; with another key it is started afresh.
+        assert!(opened(&dir, None).is_err());
+        let other = Store::at(opened(&dir, Some(&"f".repeat(64))).unwrap()).unwrap();
+        assert_eq!(other.note("subject"), None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_database_moves_to_another_folder_with_its_contents() {
+        let base = std::env::temp_dir().join(format!("postie-move-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let (a, b) = (base.join("a"), base.join("b"));
+        let key = "ab".repeat(32);
+        open(&a, Some(&key)).unwrap();
+        get().unwrap().set_note("kept", "yes");
+        assert!(!is_plain(&a.join("mail.db")));
+        relocate(&b).unwrap();
+        assert_eq!(folder().as_deref(), Some(b.as_path()));
+        assert!(b.join("mail.db").exists() && !a.join("mail.db").exists());
+        assert!(!is_plain(&b.join("mail.db")) && connect(&b.join("mail.db"), None).is_err());
+        assert_eq!(get().unwrap().note("kept").as_deref(), Some("yes"));
+        get().unwrap().set_note("after", "too");
+        // A folder that already holds a database is refused, and nothing changes.
+        std::fs::create_dir_all(&a).unwrap();
+        std::fs::write(a.join("mail.db"), b"x").unwrap();
+        assert!(relocate(&a).is_err());
+        assert_eq!(get().unwrap().note("after").as_deref(), Some("too"));
+        let _ = std::fs::remove_dir_all(&base);
+    }
 
     fn m(id: &str, received: &str) -> MessageSummary {
         MessageSummary { id: id.into(), folder_id: "inbox".into(), received: received.into(), subject: format!("subject {id}"), ..Default::default() }
