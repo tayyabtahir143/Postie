@@ -13,7 +13,7 @@ import "./App.css";
 import { Calendar } from "./Calendar";
 import { Mail } from "./Mail";
 import { Rules } from "./Rules";
-import { Settings } from "./Settings";
+import { Settings, showSettingsSection } from "./Settings";
 import { Snippets } from "./Snippets";
 import { buildTheme, resolveTheme, themeNames } from "./theme";
 
@@ -343,7 +343,8 @@ export default function App() {
         onClose={() => setAdding(false)}
         onOpenSetup={() => {
           setView("settings");
-          setTimeout(() => document.getElementById("sign-in-setup")?.scrollIntoView({ behavior: "smooth" }), 100);
+          showSettingsSection("accounts");
+          setTimeout(() => document.getElementById("sign-in-setup")?.scrollIntoView({ behavior: "smooth" }), 150);
         }}
         onAdded={async () => {
           setAdding(false);

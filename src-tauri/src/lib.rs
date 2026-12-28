@@ -493,6 +493,31 @@ async fn add_demo_account(state: State<'_, AppState>) -> Res<String> {
     Ok(id)
 }
 
+/// Hand Gmail the rules it doesn't hold yet, so Google files new mail itself.
+async fn save_rules_as_filters(app: &AppHandle, account: &str) {
+    let state = app.state::<AppState>();
+    let Ok(backend) = state.backend(account).await else { return };
+    let Backend::Gmail(g) = &*backend else { return };
+    let (mut saved, mut refused) = (0, 0);
+    for rule in state.local_rules(account).into_iter().filter(|r| r.enabled && r.server_id.is_empty()) {
+        match g.sync_filter(&rule).await {
+            Ok(filter) => {
+                saved += 1;
+                let _ = state.update(|s| {
+                    if let Some(slot) = s.local_rules.get_mut(account).and_then(|l| l.iter_mut().find(|r| r.id == rule.id)) {
+                        slot.server_id = filter;
+                    }
+                });
+            }
+            Err(e) => {
+                refused += 1;
+                eprintln!("[gmail] rule not saved as a Gmail filter: {e}");
+            }
+        }
+    }
+    eprintln!("[gmail] after signing in again: {saved} rules saved as Gmail filters, {refused} refused");
+}
+
 #[tauri::command]
 async fn add_imap_account(state: State<'_, AppState>, setup: ImapSetup) -> Res<String> {
     let email = setup.email.trim().to_string();
@@ -563,11 +588,17 @@ async fn sign_in(app: AppHandle, state: State<'_, AppState>, provider: String) -
     app.opener().open_url(url, None::<&str>).map_err(|e| format!("Couldn't open the browser: {e}"))?;
     let code = oauth::wait_for_code(listener, &token, cancel).await?;
 
-    let id = new_id();
+    let mut id = new_id();
+    // Signing in again with a Google address that is already here renews that
+    // account's permissions and keeps everything that belongs to it.
+    let mut renewed = false;
     let already = |email: &str| lock(&state.store).accounts.iter().any(|a| a.kind != "demo" && a.email.eq_ignore_ascii_case(email));
     let (cfg, backend, secret) = if provider == "google" {
         let g = oauth::google_exchange(&state.http, &clients, port, &code, &verifier).await?;
-        if already(&g.email) {
+        if let Some(existing) = lock(&state.store).accounts.iter().find(|a| a.auth == "google" && a.email.eq_ignore_ascii_case(&g.email)) {
+            id = existing.id.clone();
+            renewed = true;
+        } else if already(&g.email) {
             return Err(format!("{} has already been added.", g.email));
         }
         let cfg = AccountConfig {
@@ -609,7 +640,15 @@ async fn sign_in(app: AppHandle, state: State<'_, AppState>, provider: String) -
     };
     secrets::save(id.clone(), secret).await.map_err(|e| format!("Signed in, but couldn't save the sign-in to the keyring: {e}"))?;
     state.backends.write().await.insert(id.clone(), Arc::new(backend));
-    state.update(|s| s.accounts.push(cfg))?;
+    lock(&state.errors).remove(&id);
+    state.update(|s| match s.accounts.iter_mut().find(|a| a.id == id) {
+        Some(slot) => *slot = cfg,
+        None => s.accounts.push(cfg),
+    })?;
+    if renewed {
+        let (app, account) = (app.clone(), id.clone());
+        tauri::async_runtime::spawn(async move { save_rules_as_filters(&app, &account).await });
+    }
     Ok(id)
 }
 

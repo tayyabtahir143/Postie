@@ -59,7 +59,7 @@
 
 - Conditions: sender, recipient, subject, has attachments. On Gmail and IMAP accounts a rule can match when **all** conditions hold or when **any one** does.
 - Actions: move to a folder, mark as read, flag, delete, stop processing.
-- On Gmail, rules are saved as **Gmail filters**, so they also run when Postie is closed. On Microsoft they are saved as server rules. On plain IMAP, Postie runs them while it is open.
+- On Gmail, rules are saved as **Gmail filters**, so they also run when Postie is closed. On Microsoft they are saved as server rules. On plain IMAP, Postie runs them while it is open. A rule that sends mail to Spam can't be a Gmail filter, so Postie runs that one itself.
 - "Run now" applies a rule to mail already in the Inbox.
 - Mail that arrived while Postie was closed or the computer was asleep is checked against the rules when Postie catches up (the last seven days of the Inbox).
 
@@ -195,7 +195,7 @@ Google and Microsoft only show their sign-in page to apps registered with them. 
 5. Paste its **Client ID** and **Client secret** into Postie's settings.
 6. Click **Sign in with Google**.
 
-Postie asks for these permissions: mail (`https://mail.google.com/`), Gmail filters (`gmail.settings.basic`), calendar events (`calendar.events`), and your basic profile.
+Postie asks for these permissions: mail (`https://mail.google.com/`), Gmail filters and the vacation responder (`gmail.settings.basic`), calendar events (`calendar.events`), and your basic profile.
 
 ### Microsoft (Microsoft 365, Outlook.com, Hotmail)
 
@@ -373,7 +373,8 @@ Postie is a young project, used daily by its author on Fedora with GNOME.
 - The local copy holds the newest 2,000 messages per folder; older mail, and searches that use operators or quotes, are answered by the server. Gmail's "All Mail" is not downloaded. A change made on another device to older mail can take a few minutes to show.
 - The local copy is encrypted against being copied or read from outside your session; it does not protect against programs running as you while you are logged in. If the keyring loses its key, the copy is downloaded again.
 - Importing into a Microsoft account rebuilds each message from its parts (text, people, date, attachments); the original technical headers are not kept. A whole-account export fetches messages one at a time and can take a long while.
-- On Gmail, rules run on Google's side only if the sign-in includes the filter permission; otherwise Postie files new mail itself while it is open.
+- On Gmail, rules and automatic replies need the settings permission. An account signed in before Postie asked for it can be renewed by signing in with Google again with the same address; the account, its rules and its settings are kept, and the rules are then saved as Gmail filters.
+- Automatic replies are available for Microsoft and Google accounts. Plain IMAP (including Yahoo) has no such setting.
 - No automatic updates yet.
 
 Bug reports and suggestions are welcome in the issue tracker.

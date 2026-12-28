@@ -233,7 +233,8 @@ export const muteKey = (account: string, folder: string) => `${account}/${folder
 
 /** Calendar and automatic replies exist only where the mail service has them. */
 export const hasCalendar = (a: Account) => a.kind !== "imap" || a.auth === "google";
-export const hasAutoReply = (a: Account) => a.kind !== "imap";
+/** Microsoft and Gmail run automatic replies themselves; plain IMAP has no such setting. */
+export const hasAutoReply = (a: Account) => a.kind !== "imap" || a.provider === "gmail";
 /** Rules for IMAP accounts are run by this app instead of the mail server. */
 export const rulesRunLocally = (a: Account) => a.kind === "imap";
 

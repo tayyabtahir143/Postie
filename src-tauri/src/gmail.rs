@@ -1178,17 +1178,71 @@ impl GmailAccount {
     pub async fn delete_rule(&self, _id: &str) -> Res<()> {
         unsupported("Server rules")
     }
+    /// Gmail's own "vacation responder", which Google runs whether or not this app is open.
     pub async fn auto_reply(&self) -> Res<AutoReply> {
-        unsupported("Automatic replies")
+        let v = self.call(Method::GET, "/settings/vacation", &[], None).await.map_err(needs_new_sign_in)?;
+        Ok(AutoReply { enabled: v["enableAutoReply"].as_bool().unwrap_or(false), message: vacation_text(&v) })
     }
-    pub async fn set_auto_reply(&self, _reply: &AutoReply) -> Res<()> {
-        unsupported("Automatic replies")
+
+    pub async fn set_auto_reply(&self, reply: &AutoReply) -> Res<()> {
+        // Everything is sent each time: Gmail replaces the whole setting, so
+        // leaving the dates out also clears a start or end set elsewhere.
+        let body = json!({
+            "enableAutoReply": reply.enabled,
+            "responseSubject": "Automatic reply",
+            "responseBodyPlainText": reply.message,
+            "restrictToContacts": false,
+            "restrictToDomain": false,
+        });
+        self.call(Method::PUT, "/settings/vacation", &[], Some(body)).await.map(|_| ()).map_err(needs_new_sign_in)
+    }
+}
+
+/// The reply text of Gmail's vacation setting; a reply written with
+/// formatting on Gmail's site is shown here as plain text.
+fn vacation_text(v: &Value) -> String {
+    let plain = v["responseBodyPlainText"].as_str().unwrap_or("");
+    if !plain.trim().is_empty() {
+        return plain.to_string();
+    }
+    let html = v["responseBodyHtml"].as_str().unwrap_or("").replace("<br>", "\n").replace("<br/>", "\n").replace("<br />", "\n").replace("</p>", "\n").replace("</div>", "\n");
+    let (mut out, mut inside) = (String::new(), false);
+    for c in html.chars() {
+        match c {
+            '<' => inside = true,
+            '>' => inside = false,
+            _ if !inside => out.push(c),
+            _ => {}
+        }
+    }
+    out.replace("&nbsp;", " ").replace("&amp;", "&").replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"").replace("&#39;", "'").trim().to_string()
+}
+
+/// A sign-in made before this app asked to manage Gmail settings can't change them.
+fn needs_new_sign_in(e: String) -> String {
+    if e.contains("403") && e.to_ascii_lowercase().contains("scope") {
+        "This Google sign-in was made before Postie asked for permission to change Gmail settings. Choose Add account, then Sign in with Google, and sign in with this address again to allow it. Your rules and settings are kept.".into()
+    } else {
+        e
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_vacation_reply_is_read_as_plain_text() {
+        assert_eq!(vacation_text(&json!({ "responseBodyPlainText": "Back on Monday." })), "Back on Monday.");
+        assert_eq!(vacation_text(&json!({ "responseBodyHtml": "<div>Away &amp; offline<br>until <b>Monday</b></div>" })), "Away & offline\nuntil Monday");
+        assert_eq!(vacation_text(&json!({})), "");
+    }
+
+    #[test]
+    fn an_old_sign_in_is_explained() {
+        assert!(needs_new_sign_in("Gmail returned 403: Request had insufficient authentication scopes.".into()).contains("sign in with this address again"));
+        assert_eq!(needs_new_sign_in("Gmail returned 500: oops".into()), "Gmail returned 500: oops");
+    }
 
     fn b64(text: &[u8]) -> String {
         URL_SAFE_NO_PAD.encode(text)
