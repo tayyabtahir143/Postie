@@ -51,6 +51,7 @@
 - **Categories** with colours, **pins**, **snooze**, **follow-up reminders** and **quick steps** (several actions in one click).
 - **Search** that answers from the local copy first (sender, recipients, subject, opening words) and then adds what the server finds inside message texts. Detailed search and **saved searches**.
 - Right-click menu on every message: reply, forward, flag, pin, categorise, snooze, move, archive, junk, block sender and more.
+- **Select several messages** with the tick boxes, Shift+click for a range or Ctrl+click for single ones; a bar shows how many are selected, and the toolbar then acts on all of them.
 - **Drag a message onto a folder** to move it. Create and delete folders from the folder pane.
 - Folder pane and message list can be **resized with the mouse**; the widths are remembered.
 - **Silent folders**: mute notifications for any folder.
@@ -132,13 +133,13 @@ Postie is built for Linux (x86-64). Ready-made packages are on the [Releases pag
 **Ubuntu 22.04 or newer, Debian 12 or newer, Linux Mint 21 or newer**
 
 ```bash
-sudo apt install ./Postie_0.1.0_amd64.deb
+sudo apt install ./Postie_0.1.1_amd64.deb
 ```
 
 **Fedora 45 or newer**
 
 ```bash
-sudo dnf install ./Postie-0.1.0-1.x86_64.rpm
+sudo dnf install ./Postie-0.1.1-1.x86_64.rpm
 ```
 
 The RPM is built on Fedora 45 and needs its system libraries; on an older Fedora or another RPM distribution, build from source instead.
@@ -201,7 +202,7 @@ The program is written to `src-tauri/target/release/postie`, and packages to `sr
 A package built this way links against the libraries of the system it was built on, so a `.deb` built on Fedora will not run on Ubuntu. To build the `.deb` for Ubuntu and Debian from any distribution, use the script that builds it inside an Ubuntu 22.04 container (needs podman or docker):
 
 ```bash
-./scripts/build-deb.sh      # writes packages/Postie_0.1.0_amd64.deb
+./scripts/build-deb.sh      # writes packages/Postie_0.1.1_amd64.deb
 ```
 
 ## Adding your accounts

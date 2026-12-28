@@ -1,6 +1,6 @@
 [package]
 name = "postie"
-version = "0.1.0"
+version = "0.1.1"
 description = "Postie - a mail client for Linux"
 authors = ["you"]
 edition = "2024"

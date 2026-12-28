@@ -1273,3 +1273,16 @@ button.card-main {
     grid-template-columns: repeat(auto-fill, minmax(190px, 1fr));
   }
 }
+
+/* ---- how many messages are selected, above the list ---- */
+
+.selection-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 5px 6px 5px 12px;
+  border-radius: 8px;
+  background: var(--mantine-primary-color-light);
+  color: var(--mantine-primary-color-light-color);
+}

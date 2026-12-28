@@ -1239,6 +1239,38 @@ if (d) {
       return next;
     });
 
+  /** Where a Shift-selection starts: the message last clicked or ticked. */
+  const anchor = useRef<string | null>(null);
+  /** Select every message from the anchor to this one, as shown on screen.
+   *  A folded conversation counts as all of its messages. */
+  const selectTo = (id: string, keep: boolean) => {
+    const shown = rows.flatMap(({ lead, members }) => (members.length > 1 && !expanded.has(lead.threadId) ? [{ id: lead.id, ids: members.map((x) => x.id) }] : members.map((x) => ({ id: x.id, ids: [x.id] }))));
+    const to = shown.findIndex((r) => r.id === id);
+    if (to < 0) return;
+    const start = anchor.current ?? open?.id ?? id;
+    const found = shown.findIndex((r) => r.ids.includes(start));
+    const from = found < 0 ? to : found;
+    const range = shown.slice(Math.min(from, to), Math.max(from, to) + 1).flatMap((r) => r.ids);
+    setChecked((prev) => new Set(keep ? [...prev, ...range] : range));
+    if (anchor.current === null) anchor.current = start;
+  };
+  /** Shift-click selects a range and Ctrl-click adds or removes one message,
+   *  without opening anything. Returns whether the click was one of those. */
+  const pickWith = (m: MessageSummary, e: { shiftKey: boolean; ctrlKey: boolean; metaKey: boolean }) => {
+    if (e.shiftKey) {
+      selectTo(m.id, e.ctrlKey || e.metaKey);
+      return true;
+    }
+    if (e.ctrlKey || e.metaKey) {
+      // The open message joins the selection, as it was the one "selected" until now.
+      if (checked.size === 0 && open && open.id !== m.id) setChecked(new Set([open.id]));
+      toggleCheck(m.id);
+      anchor.current = m.id;
+      return true;
+    }
+    return false;
+  };
+
   const tool = (label: string, Icon: typeof Inbox, run: () => void, disabled = false, text?: string) => (
     <Tooltip label={label} openDelay={400} key={label}>
       <Button variant="subtle" color="gray" size="compact-md" leftSection={<Icon size={16} />} onClick={run} disabled={disabled} aria-label={label}>
@@ -1570,12 +1602,17 @@ if (d) {
                 </Badge>
               )}
             </Group>
-            {checked.size > 0 && (
-              <Text size="xs" c="dimmed">
-                {checked.size} selected
-              </Text>
-            )}
           </Group>
+          {checked.size > 0 && (
+            <div className="selection-bar" role="status">
+              <Text size="sm" fw={650}>
+                {checked.size.toLocaleString()} {checked.size === 1 ? "message" : "messages"} selected
+              </Text>
+              <Button variant="subtle" size="compact-xs" leftSection={<X size={12} />} onClick={() => setChecked(new Set())}>
+                Clear
+              </Button>
+            </div>
+          )}
           {search && (
             <Group gap={6} wrap="nowrap">
               <Text size="xs" c="dimmed" lineClamp={1}>
@@ -1686,7 +1723,13 @@ if (d) {
                   }}
                 >
                   <div className="row-lead">
-                    <Checkbox size="xs" className="pick" aria-label={`Select message from ${who(m.from)}`} checked={checked.has(m.id)} onChange={() => toggleCheck(m.id)} />
+                    <Checkbox size="xs" className="pick" aria-label={`Select message from ${who(m.from)}`} checked={checked.has(m.id)}
+                      onChange={(e) => {
+                        if ((e.nativeEvent as MouseEvent).shiftKey) return selectTo(m.id, true);
+                        toggleCheck(m.id);
+                        anchor.current = m.id;
+                      }}
+                    />
                     {members.length > 1 && i === 0 && (
                       <button
                         className="thread-toggle"
@@ -1706,7 +1749,17 @@ if (d) {
                       </button>
                     )}
                   </div>
-                  <button className="message-main" onClick={() => openMessage(m)} onMouseEnter={() => warm(m)} onMouseLeave={() => window.clearTimeout(hoverTimer.current)}>
+                  <button
+                    className="message-main"
+                    onMouseDown={(e) => {
+                      // Keeps Shift-click from highlighting the text in between.
+                      if (e.shiftKey) e.preventDefault();
+                    }}
+                    onClick={(e) => {
+                      if (pickWith(m, e)) return;
+                      anchor.current = m.id;
+                      openMessage(m);
+                    }} onMouseEnter={() => warm(m)} onMouseLeave={() => window.clearTimeout(hoverTimer.current)}>
                     <span className="line">
                       <span className="sender">{folder?.wellKnown === "sentitems" ? `To: ${m.to.map(who).join(", ")}` : folded ? [...new Set(members.map((x) => who(x.from)))].slice(0, 3).join(", ") : who(m.from)}</span>
                       {members.length > 1 && i === 0 && <span className="thread-size" title={`${members.length} messages in this conversation`}>{members.length}</span>}
