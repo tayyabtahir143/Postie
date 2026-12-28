@@ -111,25 +111,41 @@
 |---|---|
 | ![Week view of the calendar](docs/screenshots/calendar.png) | ![Rules list](docs/screenshots/rules.png) |
 
-| Settings | AI access |
+| Settings, in sections | Adding an account |
 |---|---|
-| ![Settings page](docs/screenshots/settings.png) | ![AI access settings](docs/screenshots/ai-access.png) |
+| ![Settings page with its sections](docs/screenshots/settings.png) | ![Add an account: Microsoft, Google, Yahoo, other, sample](docs/screenshots/add-account.png) |
+
+| Accounts and automatic replies | Export, import and storage |
+|---|---|
+| ![Accounts section of Settings](docs/screenshots/settings-accounts.png) | ![Mail files and storage section](docs/screenshots/mail-files.png) |
+
+| Security and privacy | AI access |
+|---|---|
+| ![Security and privacy section](docs/screenshots/security.png) | ![AI access settings](docs/screenshots/ai-access.png) |
+
+The screenshots show made-up sample mail.
 
 ## Install
 
-Postie is built for Linux. There are no published packages yet, so build it once from source (below) and install the package it produces.
+Postie is built for Linux (x86-64). Ready-made packages are on the [Releases page](https://github.com/tayyabtahir143/Postie/releases).
 
-On Fedora, after building:
-
-```bash
-sudo dnf install src-tauri/target/release/bundle/rpm/Postie-0.1.0-1.x86_64.rpm
-```
-
-You can also run the program straight from the build folder without installing:
+**Ubuntu 22.04 or newer, Debian 12 or newer, Linux Mint 21 or newer**
 
 ```bash
-./src-tauri/target/release/postie
+sudo apt install ./Postie_0.1.0_amd64.deb
 ```
+
+**Fedora 45 or newer**
+
+```bash
+sudo dnf install ./Postie-0.1.0-1.x86_64.rpm
+```
+
+The RPM is built on Fedora 45 and needs its system libraries; on an older Fedora or another RPM distribution, build from source instead.
+
+Either way you need a desktop keyring (GNOME Keyring or KWallet), which most desktops already run: Postie keeps sign-ins and the key of its local mail copy there.
+
+After installing, start **Postie** from the applications menu, then follow [Adding your accounts](#adding-your-accounts).
 
 ## Build from source
 
@@ -182,9 +198,15 @@ npm run tauri build -- --bundles deb
 
 The program is written to `src-tauri/target/release/postie`, and packages to `src-tauri/target/release/bundle/`.
 
+A package built this way links against the libraries of the system it was built on, so a `.deb` built on Fedora will not run on Ubuntu. To build the `.deb` for Ubuntu and Debian from any distribution, use the script that builds it inside an Ubuntu 22.04 container (needs podman or docker):
+
+```bash
+./scripts/build-deb.sh      # writes packages/Postie_0.1.0_amd64.deb
+```
+
 ## Adding your accounts
 
-Google and Microsoft only show their sign-in page to apps registered with them. Postie ships without any registration of its own, so you register it once under your own account and paste the IDs into **Settings → Sign-in setup (one time)**. After that, adding an account is one click.
+Google and Microsoft only show their sign-in page to apps registered with them. Postie ships without any registration of its own, so you register it once under your own account and paste the IDs into **Settings → Accounts → Sign-in setup (one time)**. After that, adding an account is one click.
 
 ### Google (Gmail, Google Workspace)
 
