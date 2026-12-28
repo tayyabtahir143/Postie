@@ -8,6 +8,7 @@ mod model;
 mod oauth;
 mod rules;
 mod secrets;
+mod store;
 
 use demo::Demo;
 use graph::GraphClient;
@@ -46,6 +47,7 @@ macro_rules! each {
 }
 
 mod mcp;
+mod sync;
 
 struct AppState {
     /// The AI access server, when it is switched on.
@@ -61,6 +63,9 @@ struct AppState {
     /// An email link the app was started with, waiting for the window to ask for it.
     startup_link: Mutex<Option<String>>,
 }
+
+/// A folder compared with the server this recently is shown without asking again.
+const FOLDER_FRESH_SECONDS: i64 = 20;
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
@@ -202,6 +207,11 @@ fn announce(app: &AppHandle, state: &AppState, account: &str, backend: &Backend,
             let _ = app.notification().builder().title(title).body(body).show();
         }
         desktop::play_sound(&prefs);
+    }
+    if let Some(kept) = store::get() {
+        for m in new {
+            kept.put(account, m);
+        }
     }
     if !deliveries.is_empty() {
         let _ = app.emit("mail:new", &deliveries);
@@ -615,6 +625,9 @@ async fn remove_account(state: State<'_, AppState>, account: String) -> Res<()> 
     state.backends.write().await.remove(&account);
     lock(&state.errors).remove(&account);
     secrets::clear(account.clone()).await;
+    if let Some(kept) = store::get() {
+        kept.forget_account(&account);
+    }
     let prefix = mute_key(&account, "");
     state.update(|s| {
         s.accounts.retain(|a| a.id != account);
@@ -639,15 +652,28 @@ async fn save_prefs(state: State<'_, AppState>, prefs: Prefs) -> Res<()> {
 
 #[tauri::command]
 async fn list_folders(state: State<'_, AppState>, account: String) -> Res<Vec<Folder>> {
+    // The folders as last seen show at once; the window asks for fresh
+    // counts straight after (`refresh_folder_counts`).
+    if let Some(list) = store::get().and_then(|kept| kept.folders(&account)).filter(|l| !l.is_empty()) {
+        return Ok(list);
+    }
     let backend = state.backend(&account).await?;
-    each!(&*backend, b => b.folders().await)
+    let list = each!(&*backend, b => b.folders().await)?;
+    if let Some(kept) = store::get() {
+        kept.put_folders(&account, &list);
+    }
+    Ok(list)
 }
 
 /// Folders with up-to-date unread counts (slower than `list_folders`).
 #[tauri::command]
 async fn refresh_folder_counts(state: State<'_, AppState>, account: String) -> Res<Vec<Folder>> {
     let backend = state.backend(&account).await?;
-    each!(&*backend, b => b.folder_counts().await)
+    let list = each!(&*backend, b => b.folder_counts().await)?;
+    if let Some(kept) = store::get() {
+        kept.put_folders(&account, &list);
+    }
+    Ok(list)
 }
 
 #[tauri::command]
@@ -657,43 +683,137 @@ async fn create_folder(state: State<'_, AppState>, account: String, name: String
         return Err("Give the folder a name.".into());
     }
     let backend = state.backend(&account).await?;
+    if let Some(kept) = store::get() {
+        kept.forget_folders(&account);
+    }
     each!(&*backend, b => b.create_folder(name, parent_id.as_deref()).await)
 }
 
 #[tauri::command]
 async fn delete_folder(state: State<'_, AppState>, account: String, id: String) -> Res<()> {
     let backend = state.backend(&account).await?;
+    if let Some(kept) = store::get() {
+        kept.forget_folders(&account);
+    }
     each!(&*backend, b => b.delete_folder(&id).await)
 }
 
 #[tauri::command]
-async fn list_messages(state: State<'_, AppState>, account: String, folder_id: String, top: u32, skip: u32, filter: Option<String>) -> Res<Vec<MessageSummary>> {
+async fn list_messages(app: AppHandle, state: State<'_, AppState>, account: String, folder_id: String, top: u32, skip: u32, filter: Option<String>) -> Res<Vec<MessageSummary>> {
     let backend = state.backend(&account).await?;
     let top = top.min(100);
-    // Unread, flagged or with files: let the server pick them out where it
-    // can. Where it can't, the plain page is returned and the window filters it.
+    let kept = store::get();
+    // Compare a folder's newest page with the server behind the scenes, when
+    // that has not happened lately, and tell the window if something changed.
+    let check_head = |kept: &'static store::Store| {
+        if kept.age(&account, &folder_id).is_some_and(|age| age <= FOLDER_FRESH_SECONDS) {
+            return;
+        }
+        kept.mark_synced(&account, &folder_id);
+        let (app, backend, account, folder_id) = (app.clone(), backend.clone(), account.clone(), folder_id.clone());
+        tauri::async_runtime::spawn(async move {
+            match each!(&*backend, b => b.messages(&folder_id, top, 0).await) {
+                Ok(page) => {
+                    if kept.reconcile(&account, &folder_id, &page, store::Scope::Head) {
+                        let _ = app.emit("mail:synced", serde_json::json!({ "account": account, "folderId": folder_id }));
+                    }
+                }
+                Err(e) => eprintln!("[store] a folder could not be checked with the server: {e}"),
+            }
+        });
+    };
+    // Unread, flagged or with files: answered from this computer once the
+    // folder has been downloaded; otherwise the server picks them out where
+    // it can. Where it can't, the plain page is returned and the window filters it.
     if let Some(filter) = filter.as_deref().filter(|f| matches!(*f, "unread" | "flagged" | "files")) {
+        if let Some((kept, walk)) = kept.zip(sync::coverage(&account, &folder_id)) {
+            let saved = kept.filtered(&account, &folder_id, filter, top, skip);
+            if !saved.is_empty() || walk.complete {
+                check_head(kept);
+                return Ok(saved);
+            }
+        }
         if let Some(list) = each!(&*backend, b => b.messages_where(&folder_id, filter, top, skip).await)? {
             return Ok(list);
         }
     }
-    each!(&*backend, b => b.messages(&folder_id, top, skip).await)
+    let Some(kept) = kept else {
+        return each!(&*backend, b => b.messages(&folder_id, top, skip).await);
+    };
+    // The newest page comes from this computer when it is there, so a folder
+    // opens at once; older pages too, as far as the folder has been downloaded.
+    if skip == 0 || sync::covers(&account, &folder_id, skip + top) {
+        let saved = kept.page(&account, &folder_id, top, skip);
+        if !saved.is_empty() {
+            check_head(kept);
+            return Ok(saved);
+        }
+    }
+    match each!(&*backend, b => b.messages(&folder_id, top, skip).await) {
+        Ok(page) => {
+            kept.reconcile(&account, &folder_id, &page, if skip == 0 { store::Scope::Head } else { store::Scope::Own });
+            if skip == 0 {
+                kept.mark_synced(&account, &folder_id);
+            }
+            Ok(page)
+        }
+        // No connection (or the service is refusing): show what is saved here.
+        Err(e) => {
+            let saved = kept.page(&account, &folder_id, top, skip);
+            if saved.is_empty() {
+                Err(e)
+            } else {
+                eprintln!("[store] showing saved mail, the server could not be reached: {e}");
+                Ok(saved)
+            }
+        }
+    }
 }
 
 #[tauri::command]
-async fn search_messages(state: State<'_, AppState>, account: String, folder_id: String, query: String) -> Res<Vec<MessageSummary>> {
+async fn search_messages(app: AppHandle, state: State<'_, AppState>, account: String, folder_id: String, query: String) -> Res<Vec<MessageSummary>> {
     let query = query.trim();
     if query.is_empty() {
         return Ok(vec![]);
     }
     let backend = state.backend(&account).await?;
-    each!(&*backend, b => b.search(&folder_id, query).await)
+    // Plain words are looked up in the mail saved here first, which answers
+    // at once (and without a connection). The server, which also reads the
+    // full text of every message, is asked behind the scenes and its extra
+    // finds are sent to the window as they come.
+    let plain = !query.contains(':') && !query.contains('"');
+    let local = match store::get().filter(|_| plain && sync::coverage(&account, &folder_id).is_some()) {
+        Some(kept) => kept.search(&account, &folder_id, &query.split_whitespace().map(String::from).collect::<Vec<_>>(), 200),
+        None => vec![],
+    };
+    if local.is_empty() {
+        return each!(&*backend, b => b.search(&folder_id, query).await);
+    }
+    let (query, account, folder_id) = (query.to_string(), account.clone(), folder_id.clone());
+    tauri::async_runtime::spawn(async move {
+        if let Ok(found) = each!(&*backend, b => b.search(&folder_id, &query).await) {
+            let _ = app.emit("mail:found", serde_json::json!({ "account": account, "folderId": folder_id, "query": query, "messages": found }));
+        }
+    });
+    Ok(local)
 }
 
 #[tauri::command]
 async fn get_message(state: State<'_, AppState>, account: String, id: String) -> Res<MessageFull> {
+    // A message's text never changes once delivered, so a saved copy is as
+    // good as the server's. Drafts do change, so they are always fetched.
+    if let Some(full) = store::get().and_then(|kept| kept.body(&account, &id)) {
+        return Ok(full);
+    }
     let backend = state.backend(&account).await?;
-    each!(&*backend, b => b.message(&id).await)
+    let full = each!(&*backend, b => b.message(&id).await)?;
+    if let Some(kept) = store::get() {
+        let is_draft = each!(&*backend, b => b.well_known(&full.summary.folder_id)).as_deref() == Some("drafts");
+        if !is_draft {
+            kept.put_body(&account, &full);
+        }
+    }
+    Ok(full)
 }
 
 #[tauri::command]
@@ -708,25 +828,41 @@ async fn send_message(state: State<'_, AppState>, account: String, message: Outg
 #[tauri::command]
 async fn move_message(state: State<'_, AppState>, account: String, id: String, folder_id: String) -> Res<String> {
     let backend = state.backend(&account).await?;
-    each!(&*backend, b => b.move_message(&id, &folder_id).await)
+    let moved = each!(&*backend, b => b.move_message(&id, &folder_id).await)?;
+    if let Some(kept) = store::get() {
+        kept.remove(&account, &id);
+    }
+    Ok(moved)
 }
 
 #[tauri::command]
 async fn set_read(state: State<'_, AppState>, account: String, id: String, read: bool) -> Res<()> {
     let backend = state.backend(&account).await?;
-    each!(&*backend, b => b.set_read(&id, read).await)
+    each!(&*backend, b => b.set_read(&id, read).await)?;
+    if let Some(kept) = store::get() {
+        kept.patch(&account, &id, |m| m.is_read = read);
+    }
+    Ok(())
 }
 
 #[tauri::command]
 async fn set_flag(state: State<'_, AppState>, account: String, id: String, flagged: bool) -> Res<()> {
     let backend = state.backend(&account).await?;
-    each!(&*backend, b => b.set_flag(&id, flagged).await)
+    each!(&*backend, b => b.set_flag(&id, flagged).await)?;
+    if let Some(kept) = store::get() {
+        kept.patch(&account, &id, |m| m.flagged = flagged);
+    }
+    Ok(())
 }
 
 #[tauri::command]
 async fn delete_message(state: State<'_, AppState>, account: String, id: String, permanent: bool) -> Res<()> {
     let backend = state.backend(&account).await?;
-    each!(&*backend, b => b.delete_message(&id, permanent).await)
+    each!(&*backend, b => b.delete_message(&id, permanent).await)?;
+    if let Some(kept) = store::get() {
+        kept.remove_everywhere(&account, &id);
+    }
+    Ok(())
 }
 
 // ---- drafts kept in the mailbox ----
@@ -890,6 +1026,9 @@ async fn cache_clear(app: AppHandle) -> Res<()> {
     let dir = cache_dir(&app)?;
     for e in std::fs::read_dir(&dir).map_err(err)?.flatten() {
         let _ = std::fs::remove_file(e.path());
+    }
+    if let Some(kept) = store::get() {
+        kept.clear();
     }
     Ok(())
 }
@@ -1088,6 +1227,9 @@ async fn delete_rule(state: State<'_, AppState>, account: String, id: String) ->
 #[tauri::command]
 async fn run_rule(state: State<'_, AppState>, account: String, id: String) -> Res<u32> {
     let backend = state.backend(&account).await?;
+    if let Some(kept) = store::get() {
+        kept.mark_stale(&account);
+    }
     let all = if state.uses_local_rules(&account) { state.local_rules(&account) } else { each!(&*backend, b => b.rules().await)? };
     let rule = all.into_iter().find(|r| r.id == id).ok_or("Rule not found.")?;
     let inbox = each!(&*backend, b => b.inbox_id())?;
@@ -1271,6 +1413,11 @@ pub fn run() {
         .setup(|app| {
             let path = app.path().app_config_dir()?.join("postie.json");
             desktop::bring_over_old_settings(&path);
+            // Mail kept on this computer; without it the app still works, asking the server each time.
+            match app.path().app_data_dir().map_err(err).and_then(|dir| store::open(&dir)) {
+                Ok(()) => eprintln!("[store] local mail store ready"),
+                Err(e) => eprintln!("[store] local mail store could not be opened: {e}"),
+            }
             let store: Store = std::fs::read_to_string(&path).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
             app.manage(AppState {
                 mcp: mcp::Runtime::default(),
@@ -1298,6 +1445,7 @@ pub fn run() {
                 // Accounts sign in a moment after the window opens; start
                 // watching soon after, then check three times a minute.
                 tokio::time::sleep(Duration::from_secs(8)).await;
+                tauri::async_runtime::spawn(sync::run(handle.clone()));
                 loop {
                     poll_all(&handle).await;
                     tokio::time::sleep(Duration::from_secs(20)).await;

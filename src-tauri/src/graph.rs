@@ -6,7 +6,7 @@ use base64::Engine;
 use reqwest::{Client, Method};
 use serde_json::{json, Value};
 use std::collections::HashMap;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 use tokio::sync::Mutex;
 
 const GRAPH: &str = "https://graph.microsoft.com/v1.0";
@@ -74,7 +74,8 @@ pub async fn refresh(http: &Client, client_id: &str, tenant: &str, refresh_token
 struct Tok {
     access: String,
     refresh: String,
-    expires_at: Instant,
+    /// Wall-clock time: it keeps counting while the computer sleeps.
+    expires_at: std::time::SystemTime,
 }
 
 pub struct GraphClient {
@@ -169,6 +170,7 @@ pub fn rule_from_graph(v: &Value) -> Rule {
         extra: has_other(c, &known_conditions) || has_other(a, &known_actions) || !v["exceptions"].is_null(),
         recipient_contains: strings(&c["recipientContains"]),
         has_attachment: c["hasAttachments"].as_bool().unwrap_or(false),
+        match_any: false,
         // Microsoft's rules have no "flag" action.
         flag: false,
         delete: a["delete"].as_bool().unwrap_or(false),
@@ -227,7 +229,7 @@ impl GraphClient {
             token: Mutex::new(Tok {
                 access: t.access,
                 refresh: t.refresh,
-                expires_at: Instant::now() + Duration::from_secs(t.expires_in),
+                expires_at: std::time::SystemTime::now() + Duration::from_secs(t.expires_in),
             }),
             gate: tokio::sync::Semaphore::new(3),
             me: Address::default(),
@@ -251,11 +253,11 @@ impl GraphClient {
 
     async fn access(&self) -> Res<String> {
         let mut t = self.token.lock().await;
-        if t.expires_at <= Instant::now() + Duration::from_secs(60) {
+        if t.expires_at <= std::time::SystemTime::now() + Duration::from_secs(60) {
             let n = refresh(&self.http, &self.client_id, &self.tenant, &t.refresh).await?;
             t.access = n.access;
             t.refresh = n.refresh;
-            t.expires_at = Instant::now() + Duration::from_secs(n.expires_in);
+            t.expires_at = std::time::SystemTime::now() + Duration::from_secs(n.expires_in);
             let _ = secrets::save(self.account.clone(), t.refresh.clone()).await;
         }
         Ok(t.access.clone())

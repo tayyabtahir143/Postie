@@ -173,6 +173,13 @@ export function Mail(props: {
   const [draft, setDraft] = useState<Draft | null>(null);
   const [newFolder, setNewFolder] = useState<{ account: string; name: string } | null>(null);
   const [collapsed, setCollapsed] = useState<Set<string>>(new Set());
+  // Every account starts folded up when the app opens; ones added later start open.
+  const foldedAtStart = useRef(false);
+  useEffect(() => {
+    if (foldedAtStart.current || props.accounts.length === 0) return;
+    foldedAtStart.current = true;
+    setCollapsed(new Set(props.accounts.map((a) => a.id)));
+  }, [props.accounts]);
   // The message that was right-clicked, and where.
   const [ctx, setCtx] = useState<{ m: MessageSummary; x: number; y: number } | null>(null);
   const kept = useUi();
@@ -514,7 +521,15 @@ export function Mail(props: {
       return next;
     });
     setChecked(new Set());
-    setOpen((o) => (o && ids.includes(o.id) ? null : o));
+    if (!open || !ids.includes(open.id)) return;
+    // The open message is going: show the one below it, or the one above
+    // when it was the last, so reading can carry on without another click.
+    const order = rows.flatMap((r) => r.members);
+    const at = order.findIndex((m) => m.id === open.id);
+    const stays = (m: MessageSummary) => !ids.includes(m.id);
+    const next = at < 0 ? undefined : (order.slice(at + 1).find(stays) ?? order.slice(0, at).reverse().find(stays));
+    if (next) openMessage(next);
+    else setOpen(null);
   };
 
   /**
@@ -1052,6 +1067,53 @@ export function Mail(props: {
     // The AI assistant put a message in the send queue.
     const queued = listen<string>("mail:queued", () => refreshQueue());
     // A button on a desktop notification changed something: show the truth.
+    // A folder shown from this computer's copy was compared with the server
+    // and differs: fold the fresh newest page into what is on screen, keeping
+    // the place in the list and any older mail already loaded.
+    const synced = listen<{ account: string; folderId: string }>("mail:synced", (e) => {
+      const now = current.current;
+      const { account, folderId } = e.payload;
+      if (!now.sel || now.search) return;
+      const only = now.filter;
+      const unified = now.sel.account === UNIFIED;
+      if (unified ? world.current.folders[account]?.find((f) => f.wellKnown === "inbox")?.id !== folderId : now.sel.account !== account || now.sel.folder !== folderId) return;
+      const key = now.selKey;
+      api
+        .listMessages(account, folderId, 0, only)
+        .then((list) => {
+          if (current.current.selKey !== key || current.current.search) return;
+          // Nothing unread (or flagged) is a real answer; an empty plain page is not worth acting on here.
+          if (list.length === 0 && only === "all") return;
+          const page = unified ? list.map((m) => ({ ...m, account })) : list;
+          setMessages((prev) => {
+            const mine = unified ? prev.filter((m) => m.account === account) : prev;
+            const have = new Set(page.map((m) => m.id));
+            const oldest = page.reduce((least, m) => (m.received < least ? m.received : least), page[0]?.received ?? "");
+            const older = page.length ? mine.filter((m) => m.received < oldest && !have.has(m.id)) : [];
+            const merged = [...page, ...older];
+            const mark = (l: MessageSummary[]) => l.map((m) => `${m.id}${m.isRead ? "r" : "u"}${m.flagged ? "f" : ""}`).join("|");
+            if (mark(merged) === mark(mine)) return prev;
+            const next = unified ? [...prev.filter((m) => m.account !== account), ...merged].sort((x, y) => y.received.localeCompare(x.received)) : merged;
+            remember(next);
+            return next;
+          });
+        })
+        .catch(() => {});
+    });
+    // A search was answered from this computer first; these are the server's
+    // finds, which may include matches inside message texts.
+    const found = listen<{ account: string; folderId: string; query: string; messages: MessageSummary[] }>("mail:found", (e) => {
+      const now = current.current;
+      const { account, folderId, query, messages: list } = e.payload;
+      if (!now.sel || now.search.trim() !== query) return;
+      const unified = now.sel.account === UNIFIED;
+      if (unified ? world.current.folders[account]?.find((f) => f.wellKnown === "inbox")?.id !== folderId : now.sel.account !== account || now.sel.folder !== folderId) return;
+      setMessages((prev) => {
+        const have = new Set(prev.map((m) => m.id));
+        const extra = list.filter((m) => !have.has(m.id)).map((m) => (unified ? { ...m, account } : m));
+        return extra.length ? [...prev, ...extra].sort((x, y) => y.received.localeCompare(x.received)) : prev;
+      });
+    });
     const changes = listen<string>("mail:changed", (e) => {
       reloadFolders(e.payload);
       const now = current.current;
@@ -1064,6 +1126,8 @@ export function Mail(props: {
       links.then((f) => f());
       queued.then((f) => f());
       changes.then((f) => f());
+      synced.then((f) => f());
+      found.then((f) => f());
     };
   }, [reloadFolders, load]);
 

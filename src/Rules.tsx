@@ -136,7 +136,7 @@ export function Rules(props: {
       r.hasAttachment ? "has attachments" : "",
     ]
       .filter(Boolean)
-      .join(" and ");
+      .join(r.matchAny ? " or " : " and ");
     const then = [r.delete ? "delete" : r.moveToFolder ? `move to ${folderName(r.moveToFolder)}` : "", r.markRead ? "mark as read" : "", r.flag ? "flag" : ""].filter(Boolean).join(", ");
     return `${when || "conditions set elsewhere"} → ${then || "other actions"}`;
   };
@@ -223,8 +223,21 @@ export function Rules(props: {
                 <TextInput label="Subject contains" value={subject} onChange={(e) => setSubject(e.currentTarget.value)} placeholder="[ALERT], invoice" />
                 <TextInput label="Sent to (recipient contains)" value={recipient} onChange={(e) => setRecipient(e.currentTarget.value)} placeholder="team@example.com" />
                 <Checkbox label="Has attachments" checked={editing.hasAttachment ?? false} onChange={(e) => setEditing({ ...editing, hasAttachment: e.currentTarget.checked })} />
+                {account?.kind !== "microsoft" && (
+                  <Select
+                    label="A message matches when"
+                    allowDeselect={false}
+                    data={[
+                      { value: "all", label: "Every condition above is true (AND)" },
+                      { value: "any", label: "Any one condition above is true (OR)" },
+                    ]}
+                    value={editing.matchAny ? "any" : "all"}
+                    onChange={(v) => setEditing({ ...editing, matchAny: v === "any" })}
+                  />
+                )}
                 <Text size="xs" c="dimmed">
-                  Separate alternatives with commas. Every condition you fill in must match.
+                  Separate alternatives with commas: any one of them counts for that box.
+                  {account?.kind === "microsoft" ? " Every box you fill in must match; for either/or across boxes, make two rules." : ""}
                 </Text>
               </Stack>
             </Fieldset>

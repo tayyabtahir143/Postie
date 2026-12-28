@@ -61,6 +61,8 @@ export interface Rule {
   extra: boolean;
   recipientContains: string[];
   hasAttachment: boolean;
+  /** One filled-in condition is enough; otherwise all must match. */
+  matchAny?: boolean;
   flag: boolean;
   delete: boolean;
   /** Set when the mail service itself keeps a copy of this rule (a Gmail filter). */

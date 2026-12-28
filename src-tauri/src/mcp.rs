@@ -504,6 +504,9 @@ async fn call(app: &AppHandle, name: &str, args: &Value) -> Res<String> {
     let (config, backend) = account_of(&state, args).await?;
     let backend = &*backend;
     let changed = || {
+        if let Some(kept) = crate::store::get() {
+            kept.mark_stale(&config.id);
+        }
         let _ = app.emit("mail:changed", config.id.clone());
     };
     match name {

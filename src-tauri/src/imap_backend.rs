@@ -283,9 +283,19 @@ impl Inner {
                     wk.insert(id.clone(), w.to_string());
                 }
                 let (unread, total) = if count {
-                    match s.status(&id, "(MESSAGES UNSEEN)") {
-                        Ok(m) => (m.unseen.unwrap_or(0), m.exists),
-                        Err(_) => known.get(&id).copied().unwrap_or((0, 0)),
+                    // Some servers answer a status question wrongly (or not at
+                    // all) for the folder that is open, which is the Inbox
+                    // here; so the Inbox is opened and its unread mail counted.
+                    let asked = if well == Some("inbox") { None } else { s.status(&id, "(MESSAGES UNSEEN)").ok().and_then(|m| m.unseen.map(|u| (u, m.exists))) };
+                    match asked {
+                        Some(numbers) => numbers,
+                        None => match s.examine(&id).map(|m| m.exists).and_then(|total| s.search("UNSEEN").map(|found| (found.len() as u32, total))) {
+                            Ok(numbers) => numbers,
+                            Err(_) => {
+                                eprintln!("[mail] a folder's unread count could not be read");
+                                known.get(&id).copied().unwrap_or((0, 0))
+                            }
+                        },
                     }
                 } else {
                     known.get(&id).copied().unwrap_or((0, 0))

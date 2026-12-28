@@ -33,6 +33,12 @@ pub fn conditions_match(rule: &Rule, m: &MessageSummary) -> bool {
     let from = format!("{} {}", m.from.name, m.from.address).to_lowercase();
     let subj = m.subject.to_lowercase();
     let to = m.to.iter().map(|a| format!("{} {}", a.name, a.address).to_lowercase()).collect::<Vec<_>>().join(" ");
+    if rule.match_any {
+        return sender.iter().any(|t| from.contains(t))
+            || subject.iter().any(|t| subj.contains(t))
+            || recipient.iter().any(|t| to.contains(t))
+            || (rule.has_attachment && m.has_attachments);
+    }
     (sender.is_empty() || sender.iter().any(|t| from.contains(t)))
         && (subject.is_empty() || subject.iter().any(|t| subj.contains(t)))
         && (recipient.is_empty() || recipient.iter().any(|t| to.contains(t)))
@@ -85,6 +91,17 @@ pub fn should_notify(prefs: &Prefs, folder_id: &str, well_known: Option<&str>) -
 mod tests {
     use super::*;
     use crate::model::Address;
+
+    #[test]
+    fn any_condition_is_enough_when_asked() {
+        let mut rule = Rule { enabled: true, sender_contains: vec!["aws".into()], subject_contains: vec!["aws".into()], ..Default::default() };
+        let by_subject = msg("Ops", "ops@example.com", "AWS bill");
+        assert!(!conditions_match(&rule, &by_subject));
+        rule.match_any = true;
+        assert!(conditions_match(&rule, &by_subject));
+        assert!(conditions_match(&rule, &msg("AWS", "no-reply@example.com", "Hello")));
+        assert!(!conditions_match(&rule, &msg("Ops", "ops@example.com", "Hello")));
+    }
 
     fn msg(name: &str, addr: &str, subject: &str) -> MessageSummary {
         MessageSummary {

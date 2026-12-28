@@ -26,7 +26,9 @@ const ALL_MAIL: &str = "ALL";
 const SEND_LIMIT: u64 = 20_000_000;
 /// How many requests to have in flight at once when loading a page: a whole
 /// page of 50, so a folder opens in about the time of one request.
-const PARALLEL: usize = 50;
+const PARALLEL: usize = 20;
+/// Requests to Google in flight at once for one mailbox.
+const IN_FLIGHT: usize = 6;
 /// Google meters each user in "quota units" (reading one message costs 5).
 /// The app keeps its own running allowance below Google's, so it slows
 /// itself down before Google has to refuse anything.
@@ -145,7 +147,8 @@ pub fn summary_from(v: &Value, folder: &str) -> MessageSummary {
         folder_id: folder.to_string(),
         subject: parse_subject(header(payload, "Subject")),
         from: parse_people(header(payload, "From")).into_iter().next().unwrap_or_default(),
-        to: parse_people(header(payload, "To")),
+        // Copied-in people count as recipients for rules ("Sent to").
+        to: parse_people(header(payload, "To")).into_iter().chain(parse_people(header(payload, "Cc"))).collect(),
         received,
         is_read: !labels.contains(&"UNREAD"),
         flagged: labels.contains(&"STARRED"),
@@ -238,13 +241,23 @@ fn any_of(field: &str, words: &[String]) -> Option<String> {
 
 /// A rule in the form Gmail keeps filters.
 pub fn filter_for(rule: &Rule) -> Value {
-    let query: Vec<String> = [any_of("from", &rule.sender_contains), any_of("subject", &rule.subject_contains), any_of("to", &rule.recipient_contains)].into_iter().flatten().collect();
+    let mut query: Vec<String> = [any_of("from", &rule.sender_contains), any_of("subject", &rule.subject_contains), any_of("to", &rule.recipient_contains)].into_iter().flatten().collect();
     let mut criteria = json!({});
-    if !query.is_empty() {
-        criteria["query"] = json!(query.join(" "));
-    }
-    if rule.has_attachment {
-        criteria["hasAttachment"] = json!(true);
+    if rule.match_any {
+        // Braces mean "any of these" in a Gmail search.
+        if rule.has_attachment {
+            query.push("has:attachment".into());
+        }
+        if !query.is_empty() {
+            criteria["query"] = json!(format!("{{{}}}", query.join(" ")));
+        }
+    } else {
+        if !query.is_empty() {
+            criteria["query"] = json!(query.join(" "));
+        }
+        if rule.has_attachment {
+            criteria["hasAttachment"] = json!(true);
+        }
     }
     let mut add: Vec<String> = vec![];
     let mut remove: Vec<String> = vec![];
@@ -293,7 +306,8 @@ pub struct GmailAccount {
     http: Client,
     clients: Clients,
     refresh: String,
-    token: tokio::sync::Mutex<Option<(String, Instant)>>,
+    /// Expiry is wall-clock time: it keeps counting while the computer sleeps.
+    token: tokio::sync::Mutex<Option<(String, std::time::SystemTime)>>,
     /// folder id -> well-known name
     well_known: Mutex<HashMap<String, String>>,
     /// Gmail pages with tokens rather than offsets: folder -> token for each next page.
@@ -301,6 +315,12 @@ pub struct GmailAccount {
     /// Where the last new-mail check got to.
     /// Inbox messages already known about, and when the app started watching (ms).
     watched: Mutex<Option<(HashSet<String>, i64)>>,
+    /// When new mail was last checked for (seconds), to notice long pauses.
+    last_check: std::sync::atomic::AtomicI64,
+    /// When changes made elsewhere were last asked for (seconds).
+    changes_checked: std::sync::atomic::AtomicI64,
+    /// Requests in flight at once for this mailbox.
+    gate: tokio::sync::Semaphore,
     /// Message details already loaded, by Gmail id, with when they were loaded.
     remembered: Mutex<HashMap<String, (Value, Instant)>>,
     /// The app's own allowance: units left, and when that was last topped up.
@@ -314,10 +334,13 @@ impl GmailAccount {
             http,
             clients,
             refresh,
-            token: tokio::sync::Mutex::new(access.map(|(t, lasts)| (t, Instant::now() + Duration::from_secs(lasts)))),
+            token: tokio::sync::Mutex::new(access.map(|(t, lasts)| (t, std::time::SystemTime::now() + Duration::from_secs(lasts)))),
             well_known: Mutex::new(SYSTEM.iter().filter_map(|(id, _, wk)| wk.map(|w| (id.to_string(), w.to_string()))).chain([(ALL_MAIL.to_string(), "archive".to_string())]).collect()),
             pages: Mutex::new(HashMap::new()),
             watched: Mutex::new(None),
+            last_check: std::sync::atomic::AtomicI64::new(Utc::now().timestamp()),
+            changes_checked: std::sync::atomic::AtomicI64::new(0),
+            gate: tokio::sync::Semaphore::new(IN_FLIGHT),
             remembered: Mutex::new(HashMap::new()),
             allowance: tokio::sync::Mutex::new((BURST_UNITS, Instant::now())),
         }
@@ -326,12 +349,12 @@ impl GmailAccount {
     async fn token(&self) -> Res<String> {
         let mut cached = self.token.lock().await;
         if let Some((token, until)) = cached.as_ref() {
-            if *until > Instant::now() + Duration::from_secs(60) {
+            if *until > std::time::SystemTime::now() + Duration::from_secs(60) {
                 return Ok(token.clone());
             }
         }
         let (token, lasts) = oauth::google_refresh(&self.http, &self.clients, &self.refresh).await?;
-        *cached = Some((token.clone(), Instant::now() + Duration::from_secs(lasts)));
+        *cached = Some((token.clone(), std::time::SystemTime::now() + Duration::from_secs(lasts)));
         Ok(token)
     }
 
@@ -357,6 +380,9 @@ impl GmailAccount {
         let mut delay = Duration::from_millis(1500);
         for attempt in 0..4 {
             self.pace(units).await;
+            // Google also refuses when too many requests for one mailbox are
+            // in flight at once, whatever the allowance says.
+            let _turn = self.gate.acquire().await.map_err(err)?;
             let token = self.token().await?;
             let mut rq = self.http.request(method.clone(), format!("{API}{path}")).bearer_auth(token).query(query);
             if let Some(b) = &body {
@@ -376,7 +402,8 @@ impl GmailAccount {
             if is_rate_limit(status.as_u16(), message) {
                 if attempt < 3 {
                     // Google asked us to slow down: wait, then try again.
-                    eprintln!("[gmail] slowed down by Google, waiting {} ms", delay.as_millis());
+                    eprintln!("[gmail] slowed down by Google, waiting {} ms ({}: {})", delay.as_millis(), status.as_u16(), message.chars().take(110).collect::<String>());
+                    drop(_turn);
                     tokio::time::sleep(delay).await;
                     delay *= 2;
                     continue;
@@ -475,20 +502,133 @@ impl GmailAccount {
         self.call(
             Method::GET,
             &format!("/messages/{id}"),
-            &[("format", "metadata"), ("metadataHeaders", "From"), ("metadataHeaders", "To"), ("metadataHeaders", "Subject"), ("fields", "id,threadId,labelIds,snippet,internalDate,payload(mimeType,headers)")],
+            &[("format", "metadata"), ("metadataHeaders", "From"), ("metadataHeaders", "To"), ("metadataHeaders", "Cc"), ("metadataHeaders", "Subject"), ("fields", "id,threadId,labelIds,snippet,internalDate,payload(mimeType,headers)")],
             None,
         )
         .await
     }
 
+    /// A message's details as last loaded: from memory, else from the copy
+    /// kept on this computer. `follow_changes` drops the ones that changed
+    /// elsewhere; without the local store, memory alone is trusted for a while.
     fn recall(&self, id: &str) -> Option<Value> {
-        lock(&self.remembered).get(id).filter(|(_, at)| at.elapsed() < REMEMBER).map(|(v, _)| v.clone())
+        let kept = crate::store::get();
+        if let Some(v) = lock(&self.remembered).get(id).filter(|(_, at)| kept.is_some() || at.elapsed() < REMEMBER).map(|(v, _)| v.clone()) {
+            return Some(v);
+        }
+        let v = kept?.detail(&self.cfg.id, id)?;
+        lock(&self.remembered).insert(id.to_string(), (v.clone(), Instant::now()));
+        Some(v)
+    }
+
+    fn forget(&self, id: &str) {
+        lock(&self.remembered).remove(id);
+        if let Some(kept) = crate::store::get() {
+            kept.forget_detail(&self.cfg.id, id);
+        }
+    }
+
+    /// Ask Google what changed since the last time (one small request) and
+    /// drop the saved details of those messages, so they are read afresh.
+    async fn follow_changes(&self) {
+        let Some(kept) = crate::store::get() else { return };
+        let now = Utc::now().timestamp();
+        if now - self.changes_checked.load(std::sync::atomic::Ordering::Relaxed) < 15 {
+            return;
+        }
+        self.changes_checked.store(now, std::sync::atomic::Ordering::Relaxed);
+        let key = format!("history:{}", self.cfg.id);
+        let start_over = || async {
+            // Nothing saved can be trusted to be current: begin again from now.
+            kept.forget_details(&self.cfg.id);
+            lock(&self.remembered).clear();
+            match self.call(Method::GET, "/profile", &[("fields", "historyId")], None).await {
+                Ok(p) => kept.set_note(&key, &text(&p["historyId"])),
+                Err(e) => eprintln!("[gmail] could not note where changes start: {e}"),
+            }
+        };
+        let Some(since) = kept.note(&key).filter(|s| !s.is_empty()) else {
+            return start_over().await;
+        };
+        let (mut page, mut changed, mut latest): (Option<String>, usize, String) = (None, 0, since.clone());
+        for round in 0..6 {
+            // Too much happened to follow cheaply.
+            if round == 5 {
+                eprintln!("[gmail] a lot changed elsewhere; saved details start afresh");
+                return start_over().await;
+            }
+            let mut query = vec![("startHistoryId", since.as_str()), ("maxResults", "500"), ("fields", "history(messages/id),historyId,nextPageToken")];
+            if let Some(token) = page.as_deref() {
+                query.push(("pageToken", token));
+            }
+            let v = match self.call(Method::GET, "/history", &query, None).await {
+                Ok(v) => v,
+                // Google only keeps about a week of changes.
+                Err(e) if e.contains("404") => return start_over().await,
+                Err(e) => {
+                    eprintln!("[gmail] changes could not be followed: {e}");
+                    return;
+                }
+            };
+            for record in v["history"].as_array().into_iter().flatten() {
+                for m in record["messages"].as_array().into_iter().flatten() {
+                    self.forget(&text(&m["id"]));
+                    changed += 1;
+                }
+            }
+            if let Some(h) = v["historyId"].as_str() {
+                latest = h.to_string();
+            }
+            page = v["nextPageToken"].as_str().map(String::from);
+            if page.is_none() {
+                break;
+            }
+        }
+        kept.set_note(&key, &latest);
+        if changed > 0 {
+            eprintln!("[gmail] {changed} changes elsewhere noted");
+        }
+    }
+
+    /// The page token for the page that starts `skip` messages into a folder,
+    /// found by asking for ids only (cheap) when the earlier pages were not
+    /// loaded in this run. `None` when the folder ends before that.
+    async fn token_at(&self, folder: &str, search: Option<&str>, skip: u32) -> Res<Option<String>> {
+        let (mut left, mut token): (u32, Option<String>) = (skip, None);
+        while left > 0 {
+            let ask = left.min(500).to_string();
+            let mut query: Vec<(&str, &str)> = vec![("maxResults", &ask), ("fields", "messages/id,nextPageToken")];
+            if folder != ALL_MAIL {
+                query.push(("labelIds", folder));
+            }
+            if let Some(q) = search {
+                query.push(("q", q));
+            }
+            if matches!(folder, "SPAM" | "TRASH") {
+                query.push(("includeSpamTrash", "true"));
+            }
+            if let Some(t) = token.as_deref() {
+                query.push(("pageToken", t));
+            }
+            let v = self.call(Method::GET, "/messages", &query, None).await?;
+            let got = v["messages"].as_array().map(|a| a.len()).unwrap_or(0) as u32;
+            let Some(next) = v["nextPageToken"].as_str() else { return Ok(None) };
+            if got == 0 {
+                return Ok(None);
+            }
+            token = Some(next.to_string());
+            left = left.saturating_sub(got);
+        }
+        Ok(token)
     }
 
     fn remember(&self, id: &str, v: Value) {
         let mut all = lock(&self.remembered);
         if all.len() >= REMEMBER_AT_MOST {
             all.clear();
+        }
+        if let Some(kept) = crate::store::get() {
+            kept.put_detail(&self.cfg.id, id, &v);
         }
         all.insert(id.to_string(), (v, Instant::now()));
     }
@@ -497,6 +637,9 @@ impl GmailAccount {
     fn relabel_remembered(&self, id: &str, add: &[String], remove: &[String]) {
         if let Some((v, _)) = lock(&self.remembered).get_mut(id) {
             apply_labels(v, add, remove);
+            if let Some(kept) = crate::store::get() {
+                kept.put_detail(&self.cfg.id, id, v);
+            }
         }
     }
 
@@ -608,12 +751,20 @@ impl GmailAccount {
         let token = if page == 0 {
             None
         } else {
-            match lock(&self.pages).get(key).and_then(|t| t.get(page - 1)).cloned() {
+            let known = lock(&self.pages).get(key).and_then(|t| t.get(page - 1)).cloned();
+            match known {
                 Some(t) => Some(t),
-                // No more pages, or the earlier pages were never loaded.
-                None => return Ok(vec![]),
+                // No more pages, or the earlier pages were shown from this
+                // computer's copy and never asked for in this run.
+                None => match self.token_at(folder, query, page as u32 * top).await? {
+                    Some(t) => Some(t),
+                    None => return Ok(vec![]),
+                },
             }
         };
+        if page == 0 {
+            self.follow_changes().await;
+        }
         let (list, next) = self.list(folder, top, token, query).await?;
         {
             let mut pages = lock(&self.pages);
@@ -706,13 +857,13 @@ impl GmailAccount {
         match relabel(from, dest) {
             None => {
                 self.call(Method::POST, &format!("/messages/{gid}/trash"), &[], None).await?;
-                lock(&self.remembered).remove(gid);
+                self.forget(gid);
                 Ok(make_id(gid, "TRASH"))
             }
             Some((add, remove)) => {
                 if from == "TRASH" {
                     self.call(Method::POST, &format!("/messages/{gid}/untrash"), &[], None).await?;
-                    lock(&self.remembered).remove(gid);
+                    self.forget(gid);
                 }
                 let remove: Vec<String> = remove.into_iter().filter(|r| r != "TRASH").collect();
                 self.modify(gid, &add, &remove).await?;
@@ -723,7 +874,7 @@ impl GmailAccount {
 
     pub async fn delete_message(&self, id: &str, permanent: bool) -> Res<()> {
         let (gid, _) = split_id(id)?;
-        lock(&self.remembered).remove(gid);
+        self.forget(gid);
         if permanent {
             self.call(Method::DELETE, &format!("/messages/{gid}"), &[], None).await.map(|_| ())
         } else {
@@ -804,23 +955,36 @@ impl GmailAccount {
         if !rules.iter().any(|r| r.enabled) {
             return;
         }
-        let listed = match self.call(Method::GET, "/messages", &[("q", "in:inbox newer_than:2d"), ("maxResults", "100"), ("fields", "messages/id")], None).await {
-            Ok(v) => v,
-            Err(e) => {
-                eprintln!("[gmail] could not look for mail the rules missed: {e}");
-                return;
+        // Page through the last week of Inbox mail (up to 1,000 messages).
+        let (mut checked, mut moved, mut page): (usize, usize, Option<String>) = (0, 0, None);
+        for _ in 0..10 {
+            let mut query = vec![("q", "in:inbox newer_than:7d"), ("maxResults", "100"), ("fields", "messages/id,nextPageToken")];
+            if let Some(token) = page.as_deref() {
+                query.push(("pageToken", token));
             }
-        };
-        let ids: Vec<String> = listed["messages"].as_array().map(|a| a.iter().map(|m| text(&m["id"])).collect()).unwrap_or_default();
-        let mut recent: Vec<MessageSummary> = self
-            .details(&ids)
-            .await
-            .iter()
-            .filter(|v| v["labelIds"].as_array().is_some_and(|l| l.iter().any(|x| x == "INBOX")))
-            .map(|v| summary_from(v, "INBOX"))
-            .collect();
-        let moved = self.file_by_rules(rules, &mut recent).await;
-        eprintln!("[gmail] catching up: {} recent Inbox messages checked, {} moved by a rule", recent.len(), moved);
+            let listed = match self.call(Method::GET, "/messages", &query, None).await {
+                Ok(v) => v,
+                Err(e) => {
+                    eprintln!("[gmail] could not look for mail the rules missed: {e}");
+                    break;
+                }
+            };
+            let ids: Vec<String> = listed["messages"].as_array().map(|a| a.iter().map(|m| text(&m["id"])).collect()).unwrap_or_default();
+            let mut recent: Vec<MessageSummary> = self
+                .details(&ids)
+                .await
+                .iter()
+                .filter(|v| v["labelIds"].as_array().is_some_and(|l| l.iter().any(|x| x == "INBOX")))
+                .map(|v| summary_from(v, "INBOX"))
+                .collect();
+            checked += recent.len();
+            moved += self.file_by_rules(rules, &mut recent).await;
+            page = listed["nextPageToken"].as_str().map(String::from);
+            if page.is_none() {
+                break;
+            }
+        }
+        eprintln!("[gmail] catching up: {checked} recent Inbox messages checked, {moved} moved by a rule");
     }
 
     /// New Inbox mail since the last check, after running the local rules.
@@ -852,10 +1016,17 @@ impl GmailAccount {
                 }
             }
         };
+        // A long pause since the last check (the computer slept) or a full
+        // page of unknown mail means more arrived than this check can see.
+        let now = Utc::now().timestamp();
+        let paused = now - self.last_check.swap(now, std::sync::atomic::Ordering::Relaxed) > 120;
         let Some((unknown, since)) = first else {
             self.catch_up(rules).await;
             return vec![];
         };
+        if paused || unknown.len() >= 30 {
+            self.catch_up(rules).await;
+        }
         if unknown.is_empty() {
             return vec![];
         }

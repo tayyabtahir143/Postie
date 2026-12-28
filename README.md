@@ -43,11 +43,12 @@
 
 - Folder pane, message list and reading pane, with the reading pane on the right, at the bottom, or off.
 - **Conversations**: replies are grouped under one row that opens with an arrow.
-- **Unread, Flagged and With files** views that ask the mail server directly, so old matching mail shows at once.
+- **A local copy of your mail.** Postie downloads the newest 2,000 messages of every folder in the background and keeps them on disk, so folders open at once, older mail scrolls without waiting, and mail you have already opened can be read offline.
+- **Unread, Flagged and With files** views, answered from the local copy once a folder is downloaded, and by the mail server before that.
 - Older mail loads by itself as you scroll.
 - **Sorting** by date, sender, subject or unread first, with day headings (Today, Yesterday, Last week…).
 - **Categories** with colours, **pins**, **snooze**, **follow-up reminders** and **quick steps** (several actions in one click).
-- **Search**, detailed search and **saved searches**.
+- **Search** that answers from the local copy first (sender, recipients, subject, opening words) and then adds what the server finds inside message texts. Detailed search and **saved searches**.
 - Right-click menu on every message: reply, forward, flag, pin, categorise, snooze, move, archive, junk, block sender and more.
 - **Drag a message onto a folder** to move it. Create and delete folders from the folder pane.
 - Folder pane and message list can be **resized with the mouse**; the widths are remembered.
@@ -55,10 +56,11 @@
 
 ### Rules
 
-- Conditions: sender, recipient, subject, has attachments.
+- Conditions: sender, recipient, subject, has attachments. On Gmail and IMAP accounts a rule can match when **all** conditions hold or when **any one** does.
 - Actions: move to a folder, mark as read, flag, delete, stop processing.
 - On Gmail, rules are saved as **Gmail filters**, so they also run when Postie is closed. On Microsoft they are saved as server rules. On plain IMAP, Postie runs them while it is open.
 - "Run now" applies a rule to mail already in the Inbox.
+- Mail that arrived while Postie was closed or the computer was asleep is checked against the rules when Postie catches up (the last seven days of the Inbox).
 
 ### Writing
 
@@ -283,6 +285,7 @@ It works while Postie is running; in the tray is enough.
 | Pins, categories, snoozes, saved searches, pane widths | `~/.config/dev.postie.app/postie-ui.json` |
 | Passwords, sign-in tokens, the app-lock record, the AI access token | The desktop keyring (Secret Service), under `dev.postie.app`. Never in a file. |
 | Saved copies of message lists, for fast start-up | `~/.cache/dev.postie.app/` (clear it from Settings) |
+| The local copy of your mail: message lists and the texts of messages you opened or that were fetched ahead | `~/.local/share/dev.postie.app/mail.db` (SQLite, readable only by your user, **not encrypted**; clear it from Settings) |
 
 Postie talks only to your mail providers. It has no server of its own and sends no usage data anywhere.
 
@@ -299,6 +302,7 @@ Messages are shown in a locked-down frame that runs no scripts, and links open i
 | Other mailboxes | `imap` and `lettre` (SMTP) |
 | Sign-in | OAuth 2 with PKCE over a loopback address |
 | Secrets | `keyring` (Secret Service) |
+| Local mail copy | SQLite through `rusqlite` |
 | PDF preview | pdf.js |
 | AI access | MCP over HTTP on localhost, served with `axum` |
 
@@ -331,6 +335,8 @@ src-tauri/src/        Backend (Rust)
   mcp.rs              AI access (MCP) server
   oauth.rs            Sign-in with Google and Microsoft
   rules.rs            Rule matching
+  store.rs            Local mail copy (SQLite)
+  sync.rs             Background download of folders and message texts
   desktop.rs          Autostart, launcher, sound, PGP, app lock
   secrets.rs          Keyring storage
   model.rs            Shared data types and helpers
@@ -356,6 +362,8 @@ Postie is a young project, used daily by its author on Fedora with GNOME.
 - Rules for IMAP accounts run only while Postie is open.
 - The "With files" view on plain IMAP filters the mail already loaded, because those servers cannot search for attachments.
 - The AI assistant reads messages as plain text (up to 30,000 characters) and cannot open attachments or use the calendar.
+- The local copy holds the newest 2,000 messages per folder; older mail, and searches that use operators or quotes, are answered by the server. Gmail's "All Mail" is not downloaded. A change made on another device to older mail can take a few minutes to show.
+- The local copy is not encrypted. Use disk encryption if others can reach your files.
 - No automatic updates yet.
 
 Bug reports and suggestions are welcome in the issue tracker.

@@ -18,7 +18,7 @@ pub struct Address {
     pub address: String,
 }
 
-#[derive(Serialize, Clone, Debug)]
+#[derive(Serialize, Deserialize, Clone, Debug)]
 #[serde(rename_all = "camelCase")]
 pub struct Folder {
     pub id: String,
@@ -31,8 +31,8 @@ pub struct Folder {
     pub well_known: Option<String>,
 }
 
-#[derive(Serialize, Clone, Debug, Default)]
-#[serde(rename_all = "camelCase")]
+#[derive(Serialize, Deserialize, Clone, Debug, Default)]
+#[serde(rename_all = "camelCase", default)]
 pub struct MessageSummary {
     pub id: String,
     pub folder_id: String,
@@ -48,8 +48,8 @@ pub struct MessageSummary {
     pub thread_id: String,
 }
 
-#[derive(Serialize, Clone, Debug, Default)]
-#[serde(rename_all = "camelCase")]
+#[derive(Serialize, Deserialize, Clone, Debug, Default)]
+#[serde(rename_all = "camelCase", default)]
 pub struct AttachmentInfo {
     pub id: String,
     pub name: String,
@@ -57,8 +57,8 @@ pub struct AttachmentInfo {
     pub size: u64,
 }
 
-#[derive(Serialize, Clone, Debug, Default)]
-#[serde(rename_all = "camelCase")]
+#[derive(Serialize, Deserialize, Clone, Debug, Default)]
+#[serde(rename_all = "camelCase", default)]
 pub struct MessageFull {
     #[serde(flatten)]
     pub summary: MessageSummary,
@@ -71,8 +71,8 @@ pub struct MessageFull {
     pub unsubscribe: Option<Unsubscribe>,
 }
 
-#[derive(Serialize, Clone, Debug, Default, PartialEq)]
-#[serde(rename_all = "camelCase")]
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+#[serde(rename_all = "camelCase", default)]
 pub struct Unsubscribe {
     /// A web address to visit, or to tell directly when `one_click` is set.
     pub url: String,
@@ -152,6 +152,8 @@ pub struct Rule {
     pub recipient_contains: Vec<String>,
     /// Matches only messages with files attached.
     pub has_attachment: bool,
+    /// One filled-in condition is enough (otherwise all of them must match).
+    pub match_any: bool,
     pub flag: bool,
     /// Send matching mail to the bin.
     pub delete: bool,
