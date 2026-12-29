@@ -619,7 +619,7 @@ impl GraphClient {
 
     pub async fn events(&self, start: &str, end: &str) -> Res<Vec<CalendarEvent>> {
         let path = format!(
-            "/me/calendarView?startDateTime={}&endDateTime={}&$orderby=start/dateTime&$top=200&$select=id,subject,start,end,isAllDay,location,organizer,attendees,responseStatus,bodyPreview,isOrganizer",
+            "/me/calendarView?startDateTime={}&endDateTime={}&$orderby=start/dateTime&$top=200&$select=id,subject,start,end,isAllDay,location,organizer,attendees,responseStatus,bodyPreview,isOrganizer,onlineMeeting,onlineMeetingUrl",
             enc(start),
             enc(end)
         );
@@ -649,6 +649,10 @@ impl GraphClient {
                             _ => "",
                         }
                         .to_string(),
+                        join_url: meeting_link(
+                            &[e["onlineMeeting"]["joinUrl"].as_str().unwrap_or(""), e["onlineMeetingUrl"].as_str().unwrap_or("")],
+                            &[e["location"]["displayName"].as_str().unwrap_or(""), e["bodyPreview"].as_str().unwrap_or("")],
+                        ),
                     })
                     .collect()
             })

@@ -56,6 +56,10 @@ pub fn parse_events(v: &Value) -> Vec<CalendarEvent> {
                         notes: text(&e["description"]),
                         attendees: people.iter().filter(|a| a["self"].as_bool() != Some(true)).map(|a| text(&a["email"])).filter(|a| !a.is_empty()).collect(),
                         my_response: my_response.to_string(),
+                        join_url: {
+                            let video = e["conferenceData"]["entryPoints"].as_array().and_then(|p| p.iter().find(|p| p["entryPointType"].as_str() == Some("video"))).and_then(|p| p["uri"].as_str()).unwrap_or("");
+                            meeting_link(&[video, e["hangoutLink"].as_str().unwrap_or("")], &[e["location"].as_str().unwrap_or(""), e["description"].as_str().unwrap_or("")])
+                        },
                     }
                 })
                 .collect()
@@ -74,6 +78,16 @@ pub fn event_body(e: &NewEvent) -> Value {
     })
 }
 
+/// What to tell the user after a 403. Two different causes need two different
+/// fixes: the Calendar API being off in the Google Cloud project (nothing to do
+/// with the account), or a sign-in from before calendar access was requested.
+fn denied(message: &str) -> String {
+    if message.contains("has not been used in project") || message.contains("is disabled") {
+        return "The Google Calendar API is switched off in the Google Cloud project this app signs in with. Open console.cloud.google.com, choose that project, go to APIs & Services > Library, find Google Calendar API and press Enable. Wait a minute or two, then open the calendar again. You do not need to sign in again.".into();
+    }
+    format!("Google didn't allow calendar access ({message}). Sign in with Google again using the same address (Settings > Accounts > Add account); your rules and settings are kept.")
+}
+
 async fn finish(resp: reqwest::Response) -> Res<Value> {
     let status = resp.status();
     let v: Value = resp.json().await.unwrap_or(Value::Null);
@@ -82,11 +96,7 @@ async fn finish(resp: reqwest::Response) -> Res<Value> {
     }
     let message = v["error"]["message"].as_str().unwrap_or("");
     if status.as_u16() == 403 {
-        // Usually a sign-in from before calendar access was requested, or the
-        // Calendar API not being switched on for the app's Google project.
-        return Err(format!(
-            "Google didn't allow calendar access ({message}). Turn on the Google Calendar API for the app's Google Cloud project, then remove this account and sign in with Google again."
-        ));
+        return Err(denied(message));
     }
     Err(format!("Google Calendar returned {}: {message}", status.as_u16()))
 }

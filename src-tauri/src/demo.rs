@@ -109,6 +109,7 @@ impl Demo {
             notes: String::new(),
             attendees: vec![],
             my_response: if id == "e1" { "waiting".into() } else { String::new() },
+            join_url: String::new(),
         };
         let events = vec![
             event("e1", "Team catch-up", 90, 30, "Video call"),
@@ -368,6 +369,7 @@ impl Demo {
             notes: e.notes.clone(),
             attendees: e.attendees.clone(),
             my_response: String::new(),
+            join_url: meeting_link(&[], &[&e.location, &e.notes]),
         });
         Ok(())
     }

@@ -1,5 +1,6 @@
 import { ActionIcon, Badge, Button, Group, Modal, SegmentedControl, Select, Stack, Text, Textarea, TextInput, Title, Tooltip } from "@mantine/core";
-import { Check, ChevronLeft, ChevronRight, CircleHelp, MapPin, Pencil, Plus, Users, X } from "lucide-react";
+import { Check, ChevronLeft, ChevronRight, CircleHelp, MapPin, Pencil, Plus, Users, Video, X } from "lucide-react";
+import { openUrl } from "@tauri-apps/plugin-opener";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { api, hasCalendar, type Account, type CalendarEvent } from "./api";
 import { ConfirmButton, parseAddresses } from "./util";
@@ -283,6 +284,16 @@ export function Calendar(props: { accounts: Account[]; notify: (message: string,
                 ? `All day · ${new Date(showing.start).toLocaleDateString(undefined, { dateStyle: "full" })}`
                 : `${new Date(showing.start).toLocaleString(undefined, { dateStyle: "full", timeStyle: "short" })} – ${time(showing.end)}`}
             </Text>
+            {showing.joinUrl && (
+              <Group gap="xs" wrap="nowrap">
+                <Button size="xs" leftSection={<Video size={14} />} onClick={() => openUrl(showing.joinUrl).catch(() => {})}>
+                  Join meeting
+                </Button>
+                <Text size="xs" c="dimmed" lineClamp={1} title={showing.joinUrl}>
+                  {showing.joinUrl.replace(/^https:\/\//, "")}
+                </Text>
+              </Group>
+            )}
             {showing.location && (
               <Text size="sm">
                 <MapPin size={13} /> {showing.location}

@@ -333,6 +333,74 @@ pub struct CalendarEvent {
     pub attendees: Vec<String>,
     /// Your answer to an invitation: accepted | declined | tentative | waiting, or "" when it is your own event.
     pub my_response: String,
+    /// Link to join the online meeting (Meet, Teams, Zoom ...), or "" when there is none.
+    pub join_url: String,
+}
+
+/// Hosts whose links are treated as "join the meeting" when a link is only
+/// found in the text of an invitation.
+const MEETING_HOSTS: &[&str] = &[
+    "meet.google.com",
+    "teams.microsoft.com",
+    "teams.live.com",
+    "zoom.us",
+    "zoom.com",
+    "webex.com",
+    "gotomeeting.com",
+    "goto.com",
+    "whereby.com",
+    "meet.jit.si",
+    "bluejeans.com",
+    "chime.aws",
+    "slack.com/huddle",
+];
+
+/// The link to join with. A link the calendar service names itself comes
+/// first; otherwise the first link to a known meeting service found in the
+/// given texts (location, notes). Only https links are ever returned.
+pub fn meeting_link(given: &[&str], texts: &[&str]) -> String {
+    if let Some(u) = given.iter().find(|u| u.starts_with("https://")) {
+        return u.to_string();
+    }
+    for t in texts {
+        let mut rest = *t;
+        while let Some(at) = rest.find("https://") {
+            let url: String = rest[at..].chars().take_while(|c| !c.is_whitespace() && !matches!(c, '"' | '\'' | '<' | '>' | ')' | ']')).collect();
+            rest = &rest[at + url.len()..];
+            let url = url.trim_end_matches(['.', ',', ';']);
+            let after = &url["https://".len()..];
+            let host = after.split(['/', '?', '#']).next().unwrap_or("").to_ascii_lowercase();
+            let known = MEETING_HOSTS.iter().any(|h| match h.split_once('/') {
+                Some((domain, path)) => (host == domain || host.ends_with(&format!(".{domain}"))) && after[host.len()..].starts_with(&format!("/{path}")),
+                None => host == *h || host.ends_with(&format!(".{h}")),
+            });
+            if known {
+                return url.to_string();
+            }
+        }
+    }
+    String::new()
+}
+
+#[cfg(test)]
+mod meeting_tests {
+    use super::meeting_link;
+
+    #[test]
+    fn the_services_own_link_wins() {
+        assert_eq!(meeting_link(&["", "https://meet.google.com/abc-defg-hij"], &["https://zoom.us/j/1"]), "https://meet.google.com/abc-defg-hij");
+    }
+
+    #[test]
+    fn a_link_is_found_in_the_notes() {
+        let notes = "Agenda at https://example.com/agenda.\nJoin: <https://acme.zoom.us/j/123456?pwd=x>.";
+        assert_eq!(meeting_link(&[""], &["Room 4", notes]), "https://acme.zoom.us/j/123456?pwd=x");
+    }
+
+    #[test]
+    fn other_links_and_lookalike_hosts_are_not_meetings() {
+        assert_eq!(meeting_link(&["http://meet.google.com/x"], &["https://example.com/zoom.us/j/1 https://notzoom.us/j/1 https://zoom.us.evil.test/j/1"]), "");
+    }
 }
 
 #[derive(Deserialize, Clone, Debug, Default)]

@@ -211,6 +211,8 @@ export interface CalendarEvent {
   attendees: string[];
   /** accepted | declined | tentative | waiting, or "" for your own events. */
   myResponse: string;
+  /** Link to join the online meeting, or "" when there is none. */
+  joinUrl: string;
 }
 
 export interface NewEvent {

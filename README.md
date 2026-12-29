@@ -87,6 +87,7 @@
 ### Calendar
 
 - Day, week and month views for Google Calendar and Microsoft 365.
+- **Join meeting** button on events that have an online meeting link (Google Meet, Teams, Zoom, Webex and others).
 - Create, edit and delete events; accept, decline or mark an invitation as "maybe".
 - Reminders shortly before an event.
 
