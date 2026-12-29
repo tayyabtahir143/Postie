@@ -48,12 +48,15 @@ export default function App() {
   // Unread counts are slow to ask for on some servers, so they are fetched
   // separately, in the background, and at most once per quiet moment.
   const countTimers = useRef<Record<string, number>>({});
+  const countTurns = useRef<Record<string, number>>({});
   const touchCounts = useCallback((account: string, delay = 2500) => {
     window.clearTimeout(countTimers.current[account]);
     countTimers.current[account] = window.setTimeout(() => {
+      // Two answers can come back out of order: only the latest request counts.
+      const turn = (countTurns.current[account] = (countTurns.current[account] ?? 0) + 1);
       api
         .refreshFolderCounts(account)
-        .then((list) => setFolders((prev) => (account in prev ? { ...prev, [account]: list } : prev)))
+        .then((list) => setFolders((prev) => (account in prev && countTurns.current[account] === turn ? { ...prev, [account]: list } : prev)))
         .catch(() => {});
     }, delay);
   }, []);

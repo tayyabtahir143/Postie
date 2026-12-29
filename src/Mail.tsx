@@ -415,7 +415,11 @@ export function Mail(props: {
 
   useEffect(() => {
     const un = listen<Delivery[]>("mail:new", (e) => {
-      for (const id of new Set(e.payload.map((d) => d.account))) reloadFolders(id);
+      for (const id of new Set(e.payload.map((d) => d.account))) {
+        reloadFolders(id);
+        // Some servers take a few seconds to count a message that just arrived.
+        window.setTimeout(() => touchCounts(id, 0), 6000);
+      }
       const now = current.current;
       const inboxOf = (a: string) => world.current.folders[a]?.find((f) => f.wellKnown === "inbox")?.id;
       const here = (d: Delivery) => (now.sel?.account === UNIFIED ? d.folderId === inboxOf(d.account) : d.account === now.sel?.account && d.folderId === now.sel?.folder);
@@ -424,7 +428,7 @@ export function Mail(props: {
     return () => {
       un.then((f) => f());
     };
-  }, [reloadFolders, load]);
+  }, [reloadFolders, touchCounts, load]);
 
   const visible = useMemo(() => {
     const shown =
@@ -1073,6 +1077,9 @@ export function Mail(props: {
     const synced = listen<{ account: string; folderId: string }>("mail:synced", (e) => {
       const now = current.current;
       const { account, folderId } = e.payload;
+      // Mail found this way did not come through the new-mail check, so the
+      // unread badges have to be asked for here.
+      touchCounts(account);
       if (!now.sel || now.search) return;
       const only = now.filter;
       const unified = now.sel.account === UNIFIED;
